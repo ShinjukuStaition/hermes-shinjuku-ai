@@ -1,0 +1,7 @@
+name: shinjuku-ai
+kind: model-provider
+version: 0.1.0
+description: Shinjuku private AI as the main model of Hermes, paid privately by your Shinjuku wallet on this computer
+author: Shinjuku Staition
+license: MIT
+requires_hermes: ">=0.23.3"

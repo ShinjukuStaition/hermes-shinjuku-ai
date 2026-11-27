@@ -1,0 +1,1648 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+import weakref
+from collections import OrderedDict
+from typing import Any
+
+import httpx
+
+from providers import register_provider
+from providers.base import ProviderProfile
+
+logger = logging.getLogger(__name__)
+
+PROVIDER = "shinjuku"
+LOCAL_BASE_URL = "http://127.0.0.1:11402/v1"
+SCOPE_HEADERS = {"X-Shinjuku-Models": "shinjuku-ai"}
+EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+MAX_TOKENS = 2048
+RETRY_MAX_TOKENS = 8192
+CONTEXT_TOKENS = 65536
+START_TIMEOUT_S = 150
+KEY_LABEL = "shinjuku-wallet"
+
+CMD = ".cmd" if os.name == "nt" else ""
+START_LINE = f"shinjuku{CMD} infer start"
+TOR_LINE = ("Your Shinjuku wallet uses Tor, and Tor may not have started; nothing was asked or paid. Choose Shinjuku again "
+            f"in hermes model in a minute. If it fails again, run shinjuku{CMD} setup and answer yes to \"Use Tor?\" (your "
+            "wallet and its money stay as they are).")
+TOR_OFF_LINE = ("Tor is off, so Shinjuku's server sees your IP address when you ask an AI (it keeps no log of it); to hide "
+                "it, turn Tor on: press [o] on the shinjuku home screen, or ask your AI app to turn Tor on.")
+STOPPED_LINE = ("The private AI runs through your Shinjuku wallet on this computer. If it stopped (it stops when the "
+                f"computer restarts), run {START_LINE} in a terminal, then send your message again.")
+NOT_KEPT_LINE = ("This question was paid once, and its answer was lost when your wallet's private AI restarted. It is not "
+                 "paid again by itself. Type /retry to ask again: that pays once more for a new answer.")
+NO_WALLET_LINE = ("The Shinjuku wallet is not on this computer. Install it and set it up, then choose Shinjuku again in "
+                  f"hermes model:\n  npm{CMD} install -g shinjuku\n  shinjuku{CMD} setup   (answer yes to \"Use Tor?\")")
+
+COIN_HEADER = "X-Shinjuku-Coin"
+COIN_SHINJUKU = "shinjuku"
+COIN_USDC = "usdc"
+
+
+def _discount_bps(row: Any, key: str = "lyberDiscountBps") -> int | None:
+    bps = row.get(key) if isinstance(row, dict) else None
+    return bps if isinstance(bps, int) and not isinstance(bps, bool) and 0 <= bps < 10_000 else None
+
+
+def _discount_words(row: Any) -> str | None:
+    bps = _discount_bps(row)
+    if bps is None:
+        return None
+    usdc = _discount_bps(row, "usdcLyberDiscountBps")
+    if bps < 100 or (usdc is not None and usdc >= bps):
+        return ""
+    beside = f" ({usdc // 100}% in USDC)" if usdc is not None and usdc >= 100 else ""
+    return f"{bps // 100}% below the AI service's own price{beside}, plus Shinjuku's fee"
+
+
+def _coin_question(row: Any) -> str:
+    words = _discount_words(row)
+    if words is None:
+        return "Pay your private AI in SHINJUKU? It costs less than USDC."
+    if words == "":
+        return "Pay your private AI in SHINJUKU?"
+    return f"Pay your private AI in SHINJUKU? Each answer costs {words}."
+
+
+def _coin_paid_line(row: Any) -> str:
+    words = _discount_words(row)
+    price = ", for less than its USDC price" if words is None else "" if words == "" else f", {words}"
+    return (f"Each answer is paid in SHINJUKU{price}. When your SHINJUKU balance is too low for an answer, nothing is "
+            "paid, and Hermes tells you so; it pays that answer in USDC only when you type /retry.")
+
+COIN_LOW_CODE = "shinjuku_coin_balance_low"
+COIN_UNAVAILABLE_CODE = "shinjuku_coin_unavailable"
+COIN_REFUSAL_LINES = {
+    COIN_LOW_CODE: ("Nothing was paid: your SHINJUKU balance is too low for this answer. To pay this one answer in USDC "
+                    "instead, type /retry. Your next new message is paid in SHINJUKU again."),
+    COIN_UNAVAILABLE_CODE: ("Nothing was paid: paying in SHINJUKU is not available right now. To pay this one answer in "
+                            "USDC instead, type /retry. Your next new message tries SHINJUKU again."),
+}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _wallet_address(base_url: Any) -> str | None:
+    url = base_url.rstrip("/") if isinstance(base_url, str) else ""
+    match = LOCAL_URL.fullmatch(url)
+    return url if match and int(match.group(1)) <= 65535 else None
+
+
+def _local_get(base_url: str | None, path: str, api_key: str | None, timeout: float) -> Any:
+    address = _wallet_address(base_url or LOCAL_BASE_URL)
+    if address is None:
+        raise ValueError("not the wallet's local address")
+    url = address + path
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    headers = dict(SCOPE_HEADERS)
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(url, headers=headers)
+    with opener.open(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+CATALOG_TTL_S = 300
+CATALOG_RETRY_S = 30
+LOOKUP_TIMEOUT_S = 5
+_catalog: dict = {"rows": {}, "at": None, "tried": None, "reading": None, "names": {}, "alts": {}}
+NAMES_KEPT = 200
+_last_client: dict = {"api_key": None, "base_url": None}
+_catalog_lock = threading.Lock()
+PICKER_WORDS = "the model picker (the arrow in the chat box)"
+LIST_UNREAD_LINE = ("The private model list could not be read from your Shinjuku wallet just now, so this message was not "
+                    "sent. Send it again in a moment.")
+
+
+def _not_offered_line(model: str | None) -> str:
+    return (f"{_plain_name(model)} is not offered by Shinjuku's private AI right now. In the Hermes app, choose another "
+            f"model under \"Shinjuku private AI\" in {PICKER_WORDS}; it shows the new model after your next message. "
+            "In Hermes in a terminal: /model.")
+
+
+def _model_refusal(model: Any) -> tuple[int, str, str] | None:
+    row, current = _model_lookup(model if isinstance(model, str) else None)
+    if row is not None:
+        return None
+    if current:
+        return 400, "shinjuku_model_not_offered", _not_offered_line(model)
+    return 503, "shinjuku_model_list_unread", LIST_UNREAD_LINE
+
+
+def _positive_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _plain_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"[\x00-\x1f\x7f]", "", value).strip()[:80]
+    return text or None
+
+
+def _plain_name(model: str | None) -> str | None:
+    with _catalog_lock:
+        row = (_row_of(model) or _catalog["names"].get(model)) if model else None
+    return (row.get("name") if row else None) or model
+
+
+def _read_catalog(base_url: str | None, api_key: str | None, timeout: float, *, sync: bool = True) -> list[str]:
+    answer = _local_get(base_url, "/models", api_key, timeout)
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(data, list):
+        raise ValueError("the answer holds no model list")
+    rows: dict[str, dict] = {}
+    alts: dict[str, str] = {}
+    for row in data:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            continue
+        if row.get("owned_by") != "shinjuku":
+            continue
+        options = row.get("reasoning_effort_options")
+        efforts = tuple(word.strip().lower() for word in options if isinstance(word, str) and word.strip()) \
+            if isinstance(options, list) else ()
+        if isinstance(row.get("shinjuku_id"), str) and row["shinjuku_id"] and row["shinjuku_id"] != row["id"]:
+            alts[row["shinjuku_id"]] = row["id"]
+        rows[row["id"]] = {"efforts": efforts or None, "max_output": _positive_int(row.get("max_output_tokens")),
+                           "context": _positive_int(row.get("context_length")),
+                           "name": _plain_text(row.get("name")), "short": _plain_text(row.get("short")),
+                           "number": _positive_int(row.get("number"))}
+    now = time.monotonic()
+    with _catalog_lock:
+        _catalog.update(rows=rows, at=now, tried=now, alts=alts)
+        names = _catalog["names"]
+        for model, row in rows.items():
+            if row["name"]:
+                names.pop(model, None)
+                names[model] = row
+        while len(names) > NAMES_KEPT:
+            names.pop(next(iter(names)))
+    if sync:
+        _sync_picker_cache(list(rows))
+        _keep_floor(list(rows))
+    return list(rows)
+
+
+FLOOR_FILE = "shinjuku_ai_models.json"
+FLOOR_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
+
+
+def _home_is_profile() -> bool:
+    try:
+        from hermes_cli import profiles
+        from hermes_constants import get_hermes_home
+
+        return get_hermes_home().resolve() == profiles.get_profile_dir(PROFILE).resolve()
+    except Exception:
+        return False
+
+
+def _keep_floor(ids: list[str], *, here: bool = False) -> None:
+    if not (here or _home_is_profile()):
+        return
+    try:
+        from hermes_constants import get_hermes_home
+
+        path = get_hermes_home() / FLOOR_FILE
+        part = path.with_name(FLOOR_FILE + ".part")
+        part.write_text(json.dumps({"ids": list(ids)}), encoding="utf-8")
+        os.replace(part, path)
+    except Exception:
+        pass
+
+
+def _floor_ids() -> tuple[str, ...]:
+    with _catalog_lock:
+        if _catalog["at"] is not None:
+            return tuple(_catalog["rows"])
+    try:
+        from hermes_constants import get_hermes_home
+
+        data = json.loads((get_hermes_home() / FLOOR_FILE).read_text(encoding="utf-8"))
+        ids = data.get("ids") if isinstance(data, dict) else None
+        return tuple(dict.fromkeys(i for i in ids if isinstance(i, str) and FLOOR_ID.fullmatch(i))) if isinstance(ids, list) else ()
+    except Exception:
+        return ()
+
+
+SYNC_AFTER_S = 2.0
+
+
+def _sync_picker_cache(ids: list[str]) -> None:
+    try:
+        from hermes_cli import models as hermes_models
+        from hermes_cli.models_cache_lock import write_under_cache_lock
+
+        slug = hermes_models._normalized_cache_slug(PROVIDER)
+        fingerprint = hermes_models._credential_fingerprint(slug)
+
+        def write_row() -> None:
+            cache = hermes_models._load_provider_models_cache()
+            if ids:
+                cache[slug] = {**hermes_models._cache_entry(fingerprint, ids), "fallback": True}
+            elif slug in cache:
+                del cache[slug]
+            else:
+                return
+            hermes_models._save_provider_models_cache(cache)
+
+        write_under_cache_lock(hermes_models._provider_models_cache_path(), write_row)
+    except Exception:
+        pass
+
+
+def _sync_picker_cache_later(ids: list[str]) -> None:
+    import contextvars
+
+    context = contextvars.copy_context()
+    timer = threading.Timer(SYNC_AFTER_S, lambda: context.run(_sync_picker_cache, ids))
+    timer.daemon = True
+    timer.start()
+
+
+def _placeholder(ids: list[str]) -> list[str]:
+    try:
+        from hermes_cli.models_catalog_static import CuratedFallbackModels
+
+        return CuratedFallbackModels(ids)
+    except Exception:
+        return ids
+
+
+def _credentials() -> tuple[str | None, str | None]:
+    with _catalog_lock:
+        api_key, base_url = _last_client["api_key"], _last_client["base_url"]
+    if api_key:
+        return api_key, base_url or LOCAL_BASE_URL
+    try:
+        from hermes_cli.auth import resolve_api_key_provider_credentials
+
+        creds = resolve_api_key_provider_credentials(PROVIDER)
+        return str(creds.get("api_key") or "") or None, str(creds.get("base_url") or "") or LOCAL_BASE_URL
+    except Exception:
+        return None, None
+
+
+def _row_of(model: str) -> dict | None:
+    rows = _catalog["rows"]
+    return rows.get(model) or rows.get(_catalog["alts"].get(model, ""))
+
+
+def _model_lookup(model: str | None, base_url: str | None = None) -> tuple[dict | None, bool]:
+    if not model:
+        return None, False
+    now = time.monotonic()
+    with _catalog_lock:
+        reading = _catalog["reading"]
+        if _catalog["at"] is not None and now - _catalog["at"] < CATALOG_TTL_S:
+            return _row_of(model), True
+        if reading is None and _catalog["tried"] is not None and now - _catalog["tried"] < CATALOG_RETRY_S:
+            return _row_of(model), False
+        mine = reading is None
+        if mine:
+            reading = _catalog["reading"] = threading.Event()
+            _catalog["tried"] = now
+    if mine:
+        try:
+            api_key, known_url = _credentials()
+            if api_key:
+                _read_catalog(base_url if _wallet_address(base_url) else known_url, api_key, LOOKUP_TIMEOUT_S)
+        except Exception:
+            pass
+        finally:
+            with _catalog_lock:
+                _catalog["reading"] = None
+            reading.set()
+    else:
+        reading.wait(LOOKUP_TIMEOUT_S + 1)
+    with _catalog_lock:
+        current = _catalog["at"] is not None and time.monotonic() - _catalog["at"] < CATALOG_TTL_S
+        return _row_of(model), current
+
+
+def _model_row(model: str | None, base_url: str | None = None) -> dict | None:
+    return _model_lookup(model, base_url)[0]
+
+
+def _capped(own_cap: int, value: int | None) -> int:
+    return min(own_cap, value) if value else own_cap
+
+
+def _effort_for(row: dict | None, wanted: str | None, *, disabled: bool = False) -> str | None:
+    listed = row["efforts"] if row else None
+    if not listed:
+        return None
+    if disabled:
+        return "none" if "none" in listed else None
+    word = (wanted or "").strip().lower()
+    if word and word in listed:
+        return word
+    enabled = [level for level in listed if level != "none"]
+    if word in EFFORT_ORDER:
+        weaker = [level for level in enabled
+                  if level in EFFORT_ORDER and EFFORT_ORDER.index(level) < EFFORT_ORDER.index(word)]
+        if weaker:
+            return max(weaker, key=EFFORT_ORDER.index)
+    if "low" in enabled:
+        return "low"
+    return enabled[0] if enabled else None
+
+
+def _picker_catalog(force_refresh: bool) -> list[str] | None:
+    api_key, base_url = _credentials()
+    if not api_key:
+        return None
+    try:
+        return _placeholder(_read_catalog(base_url, api_key, 8))
+    except Exception:
+        return None
+
+
+WINDOWS_APPS = "\\windowsapps\\"
+
+
+def _outside_package_path(path: str) -> str:
+    kept = [entry for entry in path.split(os.pathsep)
+            if entry and WINDOWS_APPS not in entry.replace("/", "\\").rstrip("\\").lower() + "\\"]
+    return os.pathsep.join(kept)
+
+
+def _wallet_launch() -> tuple[list, dict | None, str | None] | None:
+    try:
+        from hermes_cli.config import load_config
+        from tools.mcp_tool_transport import _stdio_launch
+
+        servers = load_config().get("mcp_servers")
+        entry = servers.get(WALLET_SERVER) if isinstance(servers, dict) else None
+        args = list(entry.get("args") or []) if isinstance(entry, dict) else []
+        if args and args[-1] == "mcp":
+            command, env, cwd = _stdio_launch(entry)
+            return [command, *args[:-1]], env, cwd
+        logger.info("shinjuku-ai: no wallet entry in Hermes's settings; the shinjuku command on PATH is used")
+    except Exception as exc:
+        logger.info("shinjuku-ai: the wallet entry was not usable (%s); the shinjuku command on PATH is used",
+                    type(exc).__name__)
+    env = dict(os.environ)
+    env["PATH"] = _outside_package_path(env.get("PATH", ""))
+    command = shutil.which("shinjuku", path=env["PATH"]) or shutil.which("shinjuku.cmd", path=env["PATH"])
+    return ([command], env, None) if command else None
+
+
+def _start_wallet_ai(launch: tuple) -> dict:
+    return _wallet_json(launch, ["infer", "start"], START_TIMEOUT_S)
+
+
+def _wallet_json(launch: tuple, words: list, timeout: float) -> dict:
+    prefix, env, cwd = launch
+    flags = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    try:
+        run = subprocess.run([*prefix, *words, "--json"], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=env, cwd=cwd, **flags)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "state": "failed", "detail": f"it did not answer in {timeout:g} s"}
+    except OSError as exc:
+        return {"ok": False, "state": "failed", "detail": f"it did not start ({type(exc).__name__})"}
+    for line in reversed((run.stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                break
+    detail = (run.stderr or "").strip().splitlines()
+    return {"ok": False, "state": "failed", "detail": detail[-1] if detail else f"it ended with code {run.returncode}"}
+
+
+COIN_CHECK_TTL_S = 120
+COIN_CHECK_TIMEOUT_S = 30
+COIN_ROW, COIN_NO_ROW, COIN_UNREAD, COIN_DOWN = "row", "no_row", "unread", "down"
+COIN_GONE_CODE = "shinjuku_coin_not_offered"
+COIN_GONE_LINES = {
+    COIN_NO_ROW: ("Nothing was paid: your Shinjuku wallet no longer says it can pay your private AI in SHINJUKU (an older "
+                  "wallet version may run, or SHINJUKU is off on it), so your answers are paid in USDC now. Send your "
+                  "message again to pay it in USDC. Hermes pays in SHINJUKU again when the wallet offers it."),
+    COIN_UNREAD: ("Nothing was paid: Hermes could not check that your Shinjuku wallet still pays your private AI in "
+                  "SHINJUKU, so your answers are paid in USDC now. Send your message again to pay it in USDC. Hermes pays "
+                  "in SHINJUKU again when the wallet offers it."),
+}
+_coin_check: dict = {"at": None, "state": None}
+_coin_check_lock = threading.Lock()
+
+
+def _coin_state_now() -> str:
+    with _coin_check_lock:
+        at = _coin_check["at"]
+        if at is not None and time.monotonic() - at < COIN_CHECK_TTL_S:
+            return _coin_check["state"]
+        launch = _wallet_launch()
+        answer = _wallet_json(launch, ["infer", "status"], COIN_CHECK_TIMEOUT_S) if launch else {}
+        if answer.get("ok") is True and answer.get("state") in ("stopped", "starting"):
+            _coin_check.update(at=None, state=None)
+            return COIN_DOWN
+        if answer.get("ok") is not True or answer.get("state") != "listening":
+            state = COIN_UNREAD
+        else:
+            state = COIN_ROW if _shinjuku_row(answer) is not None else COIN_NO_ROW
+        _coin_check.update(at=time.monotonic(), state=state)
+        return state
+
+
+def _store_key(api_key: str, base_url: str) -> None:
+    from agent.credential_pool import AUTH_TYPE_API_KEY, SOURCE_MANUAL, PooledCredential, load_pool
+
+    pool = load_pool(PROVIDER)
+    entries = pool.entries()
+    if any(entry.access_token == api_key for entry in entries):
+        return
+    for index in range(len(entries), 0, -1):
+        if entries[index - 1].label == KEY_LABEL:
+            pool.remove_index(index)
+    pool.add_entry(PooledCredential(provider=PROVIDER, id=uuid.uuid4().hex[:6], label=KEY_LABEL, auth_type=AUTH_TYPE_API_KEY,
+                                    priority=0, source=SOURCE_MANUAL, access_token=api_key, base_url=base_url))
+
+
+PROFILE = "shinjuku"
+MARKER = "shinjuku_ai"
+AUX_TASKS = ("compression", "title_generation", "background_review", "approval", "review", "mcp", "vision",
+             "memory_query_rewrite", "tts_audio_tags", "voice_chat", "triage_specifier", "kanban_decomposer",
+             "profile_describer", "goal_judge", "group_router", "curator", "monitor", "moa_reference", "moa_aggregator")
+OFF_TOOLSETS = ("tts", "image_gen", "video_gen", "x_search", "browser", "browser-use", "web", "search")
+NO_PAGE_READS_BACKEND = "ddgs"
+WALLET_AI_TOOLS = ("inference_chat", "inference_models", "inference_server")
+WALLET_SERVER = "shinjuku"
+PLUGIN_INSTALL_LINE = f"hermes -p {PROFILE} plugins install ShinjukuStaition/hermes-shinjuku"
+PINNED_KEYS = {("fallback_providers",), ("delegation", "fallback_providers"), ("memory", "provider"), ("stt", "enabled"),
+               ("voice", "auto_tts"), ("web", "keyless_fallback"), ("web", "keyless_rescue"), ("web", "extract_backend"),
+               ("agent", "disabled_toolsets"),
+               ("tools", "tool_search", "enabled"), ("auxiliary", "title_generation", "model_upgrade_enabled"),
+               ("auxiliary", "background_review", "enabled"), ("model_catalog", "excluded_providers")} | {
+    ("auxiliary", task, field) for task in AUX_TASKS for field in ("provider", "model", "base_url", "api_key", "fallback_chain")}
+NOT_OURS_LINE = (f"A Hermes profile named \"{PROFILE}\" already exists and Shinjuku did not make it, so nothing was "
+                 f"changed. Rename or delete that profile (hermes profile delete {PROFILE}), then choose Shinjuku again "
+                 "in hermes model.")
+COST_LINE = ("In Hermes each message costs more than a short question, because Hermes sends its own instructions "
+             "and tools with it (the model list's prices are for one short question). A first message costs about 0.0052 USDC with DeepSeek, 0.022 USDC with HY4 and "
+             "0.071 USDC with Kimi, so DeepSeek is the cheapest. Each message is priced by its own length, so the price "
+             "changes from one message to the next; a long chat costs more, because Hermes sends the chat so far with "
+             "each message. Each tool step is one more paid answer. When an answer is cut off, Hermes asks again with a "
+             "longer answer limit (up to about 6,100 words), and each new try is paid at its own price.")
+PRIVATE_GROUP_LINE = (f"Only the models under \"Shinjuku private AI\" in {PICKER_WORDS} are private. The setup hides the other "
+                      "AI companies' models there; if one shows up later (for example after an update of Hermes or a new "
+                      "sign-in), choosing it sends your next message to that company, not privately.")
+WEB_SEARCH_OFF_LINE = ("Hermes's web search is off in this profile, because it would show your IP address to the search "
+                       "sites. Use your main Hermes profile for web search.")
+PROFILE_LINES = (
+    f"Your Hermes profile \"{PROFILE}\" is for private AI: every answer comes from the private model you choose, paid "
+    "from your Shinjuku wallet's private balance. Titles, summaries and Hermes's other helper tasks use the same private "
+    "model, and the profile has no speech, image or search service of its own.",
+    WEB_SEARCH_OFF_LINE,
+    "In this profile Hermes does not send the links you type to a web service, and it opens no browser: only the "
+    "wallet's tools open a link, over Tor when Tor is on.",
+    PRIVATE_GROUP_LINE,
+    COST_LINE,
+    "Your other Hermes profiles stay as they are.",
+    f"Start it with: hermes -p {PROFILE}   (in the Hermes desktop app: choose the profile {PROFILE})",
+)
+ALWAYS_HIDDEN = ("llamacpp", "lmstudio", "ollama", "moa", "custom", "openai-codex", "openai", "openrouter", "nous",
+                 "anthropic", "gemini", "xai", "copilot")
+
+
+def _other_providers() -> list[str]:
+    names: set[str] = set()
+
+    def add(values: Any) -> None:
+        for value in values or ():
+            if isinstance(value, str) and value.strip():
+                names.add(value.strip().lower())
+
+    try:
+        from hermes_cli.auth import PROVIDER_REGISTRY
+        add(list(PROVIDER_REGISTRY))
+    except Exception:
+        pass
+    try:
+        from hermes_cli.providers import hermes_overlays
+        add(list(hermes_overlays()))
+    except Exception:
+        pass
+    try:
+        from hermes_cli.models import CANONICAL_PROVIDERS
+        add([entry.slug for entry in CANONICAL_PROVIDERS])
+    except Exception:
+        pass
+    try:
+        from agent.models_dev import models_dev_provider_map
+        pairs = models_dev_provider_map()
+        add(list(pairs))
+        add(list(pairs.values()))
+    except Exception:
+        pass
+    try:
+        from providers import list_providers
+        add([profile.name for profile in list_providers()])
+    except Exception:
+        pass
+    add(ALWAYS_HIDDEN)
+    ours = {PROVIDER, "shinjuku-ai", "shinjuku-private"}
+    try:
+        from hermes_cli.providers import normalize_provider
+        ours |= {name for name in names if normalize_provider(name) == PROVIDER}
+    except Exception:
+        pass
+    return sorted(names - ours)
+
+
+def _private_config(cfg: dict, wallet_server: dict | None, pay_coin: str | None = None) -> None:
+    aux = cfg.setdefault("auxiliary", {})
+    for task in AUX_TASKS:
+        slot = aux.get(task) if isinstance(aux.get(task), dict) else {}
+        slot.update({"provider": "main", "model": "", "base_url": "", "api_key": "", "fallback_chain": []})
+        aux[task] = slot
+    aux["title_generation"]["model_upgrade_enabled"] = False
+    aux["background_review"]["enabled"] = False
+    cfg["fallback_providers"] = []
+    cfg.pop("fallback_model", None)
+    cfg.setdefault("delegation", {})["fallback_providers"] = []
+    cfg.setdefault("memory", {})["provider"] = ""
+    cfg.setdefault("stt", {})["enabled"] = False
+    cfg.setdefault("voice", {})["auto_tts"] = False
+    web = cfg.setdefault("web", {})
+    web["keyless_fallback"] = False
+    web["keyless_rescue"] = False
+    web["extract_backend"] = NO_PAGE_READS_BACKEND
+    agent = cfg.setdefault("agent", {})
+    disabled = [name for name in (agent.get("disabled_toolsets") or []) if isinstance(name, str)]
+    agent["disabled_toolsets"] = disabled + [name for name in OFF_TOOLSETS if name not in disabled]
+    cfg.setdefault("tools", {}).setdefault("tool_search", {})["enabled"] = "on"
+    catalog = cfg.get("model_catalog") if isinstance(cfg.get("model_catalog"), dict) else {}
+    ours = {PROVIDER, "shinjuku-ai", "shinjuku-private"}
+    hidden = [name for name in (catalog.get("excluded_providers") or []) if isinstance(name, str) and name.lower() not in ours]
+    catalog["excluded_providers"] = hidden + [name for name in _other_providers() if name not in hidden and name.lower() not in ours]
+    cfg["model_catalog"] = catalog
+    if wallet_server is not None:
+        server = dict(wallet_server)
+        tools = dict(server["tools"]) if isinstance(server.get("tools"), dict) else {}
+        excluded = [name for name in (tools.get("exclude") or []) if isinstance(name, str)]
+        tools["exclude"] = excluded + [name for name in WALLET_AI_TOOLS if name not in excluded]
+        server["tools"] = tools
+        cfg.setdefault("mcp_servers", {})[WALLET_SERVER] = server
+    marker = dict(cfg[MARKER]) if isinstance(cfg.get(MARKER), dict) else {}
+    marker["profile"] = True
+    if pay_coin in (COIN_SHINJUKU, COIN_USDC):
+        marker["payCoin"] = pay_coin
+    elif "payCoin" in marker:
+        marker["payCoin"] = COIN_USDC
+    cfg[MARKER] = marker
+
+
+def _is_our_profile(cfg: Any) -> bool:
+    return isinstance(cfg, dict) and isinstance(cfg.get(MARKER), dict) and cfg[MARKER].get("profile") is True
+
+
+def _saved_pay_coin(cfg: Any) -> str | None:
+    saved = cfg[MARKER].get("payCoin") if _is_our_profile(cfg) else None
+    return saved if saved in (COIN_SHINJUKU, COIN_USDC) else None
+
+
+COIN_SETTING_UNREAD = "unreadable"
+
+
+def _pay_coin_now() -> str:
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config()
+    except Exception:
+        return COIN_SETTING_UNREAD
+    if not _is_our_profile(cfg) or "payCoin" not in cfg[MARKER]:
+        return COIN_USDC
+    return _saved_pay_coin(cfg) or COIN_SETTING_UNREAD
+
+
+def _shinjuku_row(answer: Any) -> dict | None:
+    rows = answer.get("coins") if isinstance(answer, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("coin") == COIN_SHINJUKU:
+            return row
+    return None
+
+
+def _ask_pay_coin(row: dict, saved: str | None) -> str:
+    default = saved or COIN_USDC
+    balance = row.get("balance")
+    if isinstance(balance, str) and balance.strip() and len(balance) <= 64:
+        print(f"Your private SHINJUKU balance: {balance.strip()}.")
+    for _try in range(3):
+        shown = "yes" if default == COIN_SHINJUKU else "no"
+        picked = input(f"{_coin_question(row)} (yes/no) [{shown}]: ").strip().lower() if os.isatty(0) else ""
+        if not picked:
+            return default
+        if picked in ("y", "yes"):
+            return COIN_SHINJUKU
+        if picked in ("n", "no"):
+            return COIN_USDC
+        print("Type yes or no.")
+    return default
+
+
+def _read_yaml(path: Any) -> dict | None:
+    try:
+        import hermes_yaml
+        if not path.exists():
+            return {}
+        data = hermes_yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return None
+
+
+def _profile_refusal() -> str | None:
+    try:
+        from hermes_cli import profiles
+        folder = profiles.get_profile_dir(PROFILE)
+    except Exception as exc:
+        return f"Hermes could not read its profiles here ({type(exc).__name__}), so nothing was changed."
+    if folder.exists() and not _is_our_profile(_read_yaml(folder / "config.yaml")):
+        return NOT_OURS_LINE
+    return None
+
+
+PLUGIN_NAME = "shinjuku-ai"
+_main_home_ok = True
+MAIN_HOME_SKIPPED_LINE = ("The main Hermes profile did not get the Shinjuku plugin files (a folder of that name holds "
+                          "another plugin, or the copy failed). If the Hermes app shows \"Unknown provider 'shinjuku'\", "
+                          "close Hermes, run this setup step again, and open the Shinjuku profile.")
+OWN_CLASS_LINE = "class ShinjukuProfile(ProviderProfile):"
+
+
+def _is_our_plugin(target: Any) -> bool:
+    try:
+        manifest = (target / "plugin.yaml").read_text(encoding="utf-8-sig").splitlines()
+        code = (target / "__init__.py").read_text(encoding="utf-8-sig")
+    except OSError:
+        return False
+    return f"name: {PLUGIN_NAME}" in (line.strip() for line in manifest) and OWN_CLASS_LINE in code
+
+
+def _ours_or_half(target: Any) -> bool:
+    try:
+        names = {p.name for p in target.iterdir()}
+    except OSError:
+        return False
+    if names - {"plugin.yaml", "__init__.py", "__pycache__"} - {n for n in names if n.startswith(".") and n.endswith(".tmp")}:
+        return False
+    try:
+        if "plugin.yaml" in names and f"name: {PLUGIN_NAME}" not in (
+                line.strip() for line in (target / "plugin.yaml").read_text(encoding="utf-8-sig").splitlines()):
+            return False
+        if "__init__.py" in names and OWN_CLASS_LINE not in (target / "__init__.py").read_text(encoding="utf-8-sig"):
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def _install_self(folder: Any) -> None:
+    from pathlib import Path
+
+    here = Path(__file__).resolve().parent
+    target = Path(folder) / "plugins" / "model-providers" / here.name
+    if target.resolve() == here:
+        return
+    shutil.copytree(here, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+
+
+def _install_in_main_home() -> bool:
+    from pathlib import Path
+
+    from hermes_cli import profiles
+
+    try:
+        here = Path(__file__).resolve().parent
+        target = Path(profiles.get_profile_dir("default")) / "plugins" / "model-providers" / PLUGIN_NAME
+        if target.resolve() == here:
+            return True
+        for part in (target.parent.parent, target.parent, target):
+            if part.is_symlink():
+                return False
+        if target.exists() and not _ours_or_half(target):
+            return False
+        target.mkdir(parents=True, exist_ok=True)
+        for name in ("__init__.py", "plugin.yaml"):
+            final = target / name
+            if final.is_symlink():
+                return False
+            data = (here / name).read_bytes()
+            temp = target / f".{name}.{os.getpid()}.tmp"
+            temp.write_bytes(data)
+            os.replace(temp, final)
+        return _is_our_plugin(target)
+    except Exception:
+        return False
+
+
+def _apply(choice: str, base_url: str, api_key: str, wallet_server: dict | None, pay_coin: str | None = None) -> None:
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.model_setup import persist_model_selection
+
+    _store_key(api_key, base_url)
+    persist_model_selection(choice, PROVIDER, base_url=base_url, api_mode="chat_completions")
+    cfg = load_config()
+    _private_config(cfg, wallet_server, pay_coin)
+    save_config(cfg, merge_existing=True, preserve_keys=PINNED_KEYS)
+    with _catalog_lock:
+        ids = list(_catalog["rows"])
+    if ids:
+        _sync_picker_cache(ids)
+        _keep_floor(ids, here=True)
+
+
+def _make_profile(choice: str, base_url: str, api_key: str, wallet_server: dict | None,
+                  pay_coin: str | None = None) -> tuple[Any, str | None]:
+    refusal = _profile_refusal()
+    if refusal:
+        return None, refusal
+    from hermes_cli import profiles
+
+    folder = profiles.get_profile_dir(PROFILE)
+    if folder.exists():
+        if not _is_our_profile(_read_yaml(folder / "config.yaml")):
+            return None, NOT_OURS_LINE
+    else:
+        try:
+            folder = profiles.create_profile(PROFILE, seed_model=False)
+        except FileExistsError:
+            return None, NOT_OURS_LINE
+    _install_self(folder)
+    global _main_home_ok
+    _main_home_ok = _install_in_main_home()
+    with _profile_scope(folder):
+        _apply(choice, base_url, api_key, wallet_server, pay_coin)
+    return folder, None
+
+
+LOCAL_URL = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})(?:/chat)?/v1")
+
+
+def _chat_address(base_url: str) -> str:
+    url = base_url.rstrip("/")
+    return url[: -len("/v1")] + "/chat/v1" if LOCAL_URL.fullmatch(url) and not url.endswith("/chat/v1") else url
+
+
+def _plain_address(base_url: str) -> str:
+    url = base_url.rstrip("/")
+    return url[: -len("/chat/v1")] + "/v1" if LOCAL_URL.fullmatch(url) and url.endswith("/chat/v1") else url
+
+
+def _profile_address(base_url: str, api_key: str) -> str:
+    plain = _plain_address(base_url)
+    chat = _chat_address(plain)
+    try:
+        _local_get(chat, "/models", api_key, 5)
+        return chat
+    except Exception:
+        return plain
+
+
+def setup_from_wallet(request: Any) -> dict:
+    if not isinstance(request, dict):
+        return {"ok": False, "code": "bad_request", "say": "The wallet sent Hermes no setup request."}
+    model, base_url, api_key = request.get("model"), request.get("baseUrl"), request.get("apiKey")
+    wallet_server = request.get("walletServer")
+    if not isinstance(model, str) or not model:
+        return {"ok": False, "code": "bad_request", "say": "The wallet sent Hermes no private model to use."}
+    port = LOCAL_URL.fullmatch(base_url) if isinstance(base_url, str) else None
+    if port is None or int(port.group(1)) > 65535:
+        return {"ok": False, "code": "bad_request", "say": "The private AI address must be the wallet's own address on this computer."}
+    base_url = _plain_address(base_url)
+    if not isinstance(api_key, str) or not re.fullmatch(r"\S{16,}", api_key):
+        return {"ok": False, "code": "bad_request", "say": "The wallet sent no usable key for its private AI address."}
+    if wallet_server is not None and not isinstance(wallet_server, dict):
+        return {"ok": False, "code": "bad_request", "say": "The wallet's tool entry for Hermes was not readable."}
+    pay_coin = request.get("payCoin")
+    if pay_coin is not None and pay_coin not in (COIN_SHINJUKU, COIN_USDC):
+        return {"ok": False, "code": "bad_request", "say": "The wallet sent Hermes a coin to pay the private AI in that it does not know."}
+    try:
+        offered = _read_catalog(base_url, api_key, 15, sync=False)
+    except Exception:
+        return {"ok": False, "code": "model_list_unread",
+                "say": "Hermes could not read the private model list from your wallet just now. Run the wallet's setup "
+                       "step for Hermes again in a moment."}
+    own_id = request.get("modelId")
+    if model not in offered and isinstance(own_id, str) and own_id in offered:
+        model = own_id
+    if model not in offered:
+        return {"ok": False, "code": "bad_request", "say": f"{_plain_name(model)} is not one of the private models offered right now."}
+    try:
+        if "walletServer" not in request:
+            from hermes_cli.config import load_config
+
+            servers = load_config().get("mcp_servers")
+            found = servers.get(WALLET_SERVER) if isinstance(servers, dict) else None
+            wallet_server = found if isinstance(found, dict) else None
+        folder, refusal = _make_profile(model, _profile_address(base_url, api_key), api_key, wallet_server, pay_coin)
+    except Exception as exc:
+        return {"ok": False, "code": "hermes_failed", "say": f"Hermes could not make the profile ({type(exc).__name__})."}
+    if refusal:
+        say = (f"A Hermes profile named \"{PROFILE}\" already exists and Shinjuku did not make it, so nothing was changed. "
+               "Rename or delete that profile in Hermes, then run the wallet's setup step for Hermes again.") \
+            if refusal == NOT_OURS_LINE else refusal
+        return {"ok": False, "code": "profile_not_ours", "say": say}
+    return {"ok": True, "profile": PROFILE, "folder": str(folder), **({} if _main_home_ok else {"say": MAIN_HOME_SKIPPED_LINE})}
+
+
+def _pick_model(offered: list[str], default: str) -> str:
+    with _catalog_lock:
+        rows = {model: dict(_catalog["rows"].get(model) or {}) for model in offered}
+    numbers = [rows[model].get("number") for model in offered]
+    if all(numbers) and len(set(numbers)) == len(numbers):
+        listed = sorted(zip(numbers, offered))
+    else:
+        listed = list(enumerate(offered, 1))
+    print("Pick the private model:")
+    for number, model in listed:
+        print(f"  {number}. {rows[model].get('name') or model}")
+    default_number = next(number for number, model in listed if model == default)
+    for _try in range(3):
+        picked = input(f"Number or name [{default_number}]: ").strip().lower() if os.isatty(0) else ""
+        if not picked:
+            return default
+        if picked.lstrip("#").isdigit():
+            found = [model for number, model in listed if number == int(picked.lstrip("#"))]
+        else:
+            found = [model for _number, model in listed
+                     if any((rows[model].get(key) or "").lower().startswith(picked) for key in ("short", "name"))
+                     or model.lower() == picked]
+        if len(found) == 1:
+            return found[0]
+        print("That names no single model. Type one number or one name from the list.")
+    return None
+
+
+def configure(config: dict, current_model: str | None, args: Any) -> None:
+    from hermes_cli.config import load_config
+    from hermes_cli.model_setup import note_setup_failure
+
+    here_cfg = load_config()
+    in_place = _is_our_profile(here_cfg) and _home_is_profile()
+    refusal = None if in_place else _profile_refusal()
+    if refusal:
+        print(refusal)
+        note_setup_failure("auth")
+        return
+    launch = _wallet_launch()
+    if launch is None:
+        print(NO_WALLET_LINE)
+        note_setup_failure("auth")
+        return
+    print("Starting the private AI of your Shinjuku wallet (this can take a minute)...")
+    answer = _start_wallet_ai(launch)
+    if not answer.get("ok") or not answer.get("apiKey"):
+        detail = str(answer.get("detail") or "it did not start")
+        if answer.get("apiKey"):
+            detail = detail.replace(str(answer["apiKey"]), "[key]")
+        print(f"The private AI did not start: {detail}")
+        tor_cause = answer.get("torOff") is not True and re.search(r"\btor\b", detail, re.IGNORECASE)
+        print(TOR_LINE if tor_cause else STOPPED_LINE)
+        note_setup_failure("auth")
+        return
+    base_url, api_key = _plain_address(str(answer.get("baseUrl") or LOCAL_BASE_URL)), str(answer["apiKey"])
+    if answer.get("torOff") is True:
+        print(TOR_OFF_LINE)
+    try:
+        offered = _read_catalog(base_url, api_key, 15, sync=in_place)
+    except Exception:
+        offered = []
+    if not offered:
+        print("Hermes could not read the private model list from your wallet just now, so Hermes was not set to "
+              "Shinjuku.")
+        print(f"The private AI address still runs on this computer. To stop it, run shinjuku{CMD} infer stop.")
+        print("Run hermes model again in a moment.")
+        note_setup_failure("auth")
+        return
+    model_cfg = here_cfg.get("model") if isinstance(here_cfg.get("model"), dict) else {}
+    last = current_model if current_model and (in_place or model_cfg.get("provider") == PROVIDER) else None
+    if last is None and not in_place:
+        last = _saved_profile_model()
+    if last and last not in offered:
+        print(f"Your last model, {_plain_name(last)}, is not offered right now." + (" Pick another." if len(offered) > 1 else ""))
+    choice = last if last in offered else offered[0]
+    if len(offered) > 1:
+        choice = _pick_model(offered, choice)
+        if choice is None:
+            print("No model was picked, so nothing changed. Run hermes model again to pick one.")
+            return
+    pay_coin = None
+    coin_row = _shinjuku_row(answer)
+    if coin_row is not None:
+        saved_cfg = here_cfg if in_place else None
+        if saved_cfg is None:
+            try:
+                from hermes_cli import profiles
+
+                saved_cfg = _read_yaml(profiles.get_profile_dir(PROFILE) / "config.yaml")
+            except Exception:
+                saved_cfg = None
+        pay_coin = _ask_pay_coin(coin_row, _saved_pay_coin(saved_cfg))
+    servers = here_cfg.get("mcp_servers") if isinstance(here_cfg.get("mcp_servers"), dict) else {}
+    wallet_server = servers.get(WALLET_SERVER) if isinstance(servers.get(WALLET_SERVER), dict) else None
+    profile_url = _profile_address(base_url, api_key)
+    if in_place:
+        _apply(choice, profile_url, api_key, wallet_server, pay_coin)
+    else:
+        _folder, refusal = _make_profile(choice, profile_url, api_key, wallet_server, pay_coin)
+        if refusal:
+            print(refusal)
+            note_setup_failure("auth")
+            return
+        if not _main_home_ok:
+            print(MAIN_HOME_SKIPPED_LINE)
+    print(f"Hermes now uses {_plain_name(choice)} through your Shinjuku wallet. Each answer is paid from your private balance.")
+    if pay_coin == COIN_SHINJUKU:
+        print(_coin_paid_line(coin_row))
+    print(COST_LINE)
+    caps = answer.get("caps") or {}
+    if caps.get("maxPaymentAtomic"):
+        print(f"The wallet pays at most {int(caps['maxPaymentAtomic']) / 1_000_000:g} USDC for one request "
+              f"and {int(caps.get('maxSessionAtomic', 0)) / 1_000_000:g} USDC until it stops.")
+    if in_place:
+        print(WEB_SEARCH_OFF_LINE)
+    else:
+        for line in PROFILE_LINES:
+            print(line)
+        if wallet_server is None:
+            print(f"To use your Shinjuku wallet's tools in that profile too, run: {PLUGIN_INSTALL_LINE}")
+
+
+def _saved_profile_model() -> str | None:
+    try:
+        from hermes_cli import profiles
+
+        cfg = _read_yaml(profiles.get_profile_dir(PROFILE) / "config.yaml")
+    except Exception:
+        return None
+    model_cfg = cfg.get("model") if _is_our_profile(cfg) and isinstance(cfg.get("model"), dict) else {}
+    saved = model_cfg.get("default")
+    return saved if model_cfg.get("provider") == PROVIDER and isinstance(saved, str) and saved else None
+
+
+def _profile_scope(home: Any):
+    from agent.runtime_scope import bind_profile_scope
+
+    return bind_profile_scope(home, hydrate_secrets=False)
+
+
+NEW_TURN_HEADER = "X-Shinjuku-New-Turn"
+KEY_HEADER = "Idempotency-Key"
+STREAM_FIELDS = ("stream", "stream_options")
+TURN_FIELDS = ("max_tokens", "reasoning_effort")
+PAID_ROUTES = ("/chat/completions", "/responses")
+TURNS_KEEP = 512
+_turns: "OrderedDict[str, dict]" = OrderedDict()
+_turns_lock = threading.Lock()
+_keyed_caps: "OrderedDict[str, int]" = OrderedDict()
+_pending: "weakref.WeakKeyDictionary[Any, dict]" = weakref.WeakKeyDictionary()
+NOTHING_PAID = re.compile(r"^nothing was paid\b", re.IGNORECASE)
+ANSWER_NOT_KEPT = re.compile(r"Asking again is a new question and pays again\.")
+
+
+def _body_digest(body: dict) -> str:
+    kept = {name: value for name, value in body.items() if name not in STREAM_FIELDS and name not in TURN_FIELDS}
+    text = json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _trim_turns() -> None:
+    if len(_turns) <= TURNS_KEEP:
+        return
+    for digest in [digest for digest, turn in _turns.items() if turn["done"]][: len(_turns) - TURNS_KEEP]:
+        del _turns[digest]
+
+
+def _cut_cap(body: dict, limit: int | None = None) -> dict:
+    asked = body.get("max_tokens")
+    if isinstance(asked, float) and asked.is_integer():
+        asked = int(asked)
+    if not isinstance(asked, int) or isinstance(asked, bool):
+        return body
+    if limit is None:
+        row = _model_row(body.get("model"))
+        limit = _capped(RETRY_MAX_TOKENS, row["max_output"] if row else None)
+    return {**body, "max_tokens": limit} if asked > limit else body
+
+
+def _key_request(request: Any) -> tuple[bytes | None, tuple[int, str, str] | None]:
+    new_turn = request.headers.pop(NEW_TURN_HEADER, None) is not None
+    if request.method != "POST" or not request.url.path.endswith(PAID_ROUTES):
+        return None, None
+    if KEY_HEADER in request.headers:
+        try:
+            keyed = json.loads(request.content)
+        except Exception:
+            return None, None
+        if not isinstance(keyed, dict):
+            return None, None
+        key = request.headers[KEY_HEADER]
+        with _turns_lock:
+            first = _keyed_caps.get(key)
+        cut = _cut_cap(keyed, first)
+        sent_cap = cut.get("max_tokens")
+        if isinstance(sent_cap, float) and sent_cap.is_integer():
+            sent_cap = int(sent_cap)
+        if isinstance(sent_cap, int) and not isinstance(sent_cap, bool) and first is None:
+            with _turns_lock:
+                winner = _keyed_caps.setdefault(key, sent_cap)
+                while len(_keyed_caps) > TURNS_KEEP:
+                    _keyed_caps.popitem(last=False)
+            if winner != sent_cap:
+                cut = _cut_cap(keyed, winner)
+        if cut is keyed:
+            return None, None
+        return json.dumps(cut, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None
+    try:
+        body = json.loads(request.content)
+    except Exception:
+        return None, None
+    if not isinstance(body, dict):
+        return None, None
+    digest = _body_digest(body)
+    with _turns_lock:
+        turn = _turns.get(digest)
+        again = turn is not None and not turn["done"]
+    sent = body
+    if not again:
+        refusal = _model_refusal(body.get("model"))
+        if refusal is not None:
+            if refusal[1] == "shinjuku_model_list_unread" and _address_down(str(request.url)):
+                if _start_after_restart(str(request.url)):
+                    refusal = _model_refusal(body.get("model"))
+                else:
+                    refusal = (503, NOT_RUNNING_CODE, NOT_RUNNING_LINE)
+            if refusal is not None:
+                return None, refusal
+        body = _cut_cap(body)
+    with _turns_lock:
+        turn = _turns.pop(digest, None)
+        if turn is None or turn["done"]:
+            turn = {"key": f"hermes-{uuid.uuid4().hex}" if new_turn else None, "done": False,
+                    "fields": {name: body[name] for name in TURN_FIELDS if name in body}}
+        _turns[digest] = turn
+        _trim_turns()
+    if turn["key"]:
+        request.headers[KEY_HEADER] = turn["key"]
+    _pending[request] = turn
+    kept = dict(body)
+    for name in TURN_FIELDS:
+        kept.pop(name, None)
+    kept.update(turn["fields"])
+    if kept == sent:
+        return None, None
+    return json.dumps(kept, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None
+
+
+CHAT_HEADER = "X-Shinjuku-Chat"
+CHATS_KEEP = 256
+_coin_chats: "OrderedDict[str, dict]" = OrderedDict()
+
+
+def _chat_key(context: dict) -> str | None:
+    scope = context.get("cache_scope_id") or context.get("session_id")
+    if not isinstance(scope, str) or not scope:
+        return None
+    return hashlib.sha256(scope.encode("utf-8")).hexdigest()[:32]
+
+
+def _coin_chat(chat: str) -> dict:
+    state = _coin_chats.pop(chat, None) or {"turn": None, "armed": None, "usdc": False, "told": False}
+    _coin_chats[chat] = state
+    while len(_coin_chats) > CHATS_KEEP:
+        _coin_chats.popitem(last=False)
+    return state
+
+
+def _coin_header(request: Any, chat: str, new_turn: bool) -> str | None:
+    request.headers.pop(COIN_HEADER, None)
+    if request.method != "POST" or not request.url.path.endswith(PAID_ROUTES):
+        return None
+    digest = None
+    if new_turn:
+        try:
+            body = json.loads(request.content)
+            digest = _body_digest(body) if isinstance(body, dict) else None
+        except Exception:
+            digest = None
+    offered = _coin_state_now()
+    with _turns_lock:
+        state = _coin_chat(chat)
+        if new_turn:
+            state["usdc"] = digest is not None and digest == state["armed"]
+            state["armed"] = None
+            state["turn"] = digest
+        if offered in COIN_GONE_LINES:
+            if state["told"]:
+                return None
+            state["told"] = True
+            return COIN_GONE_LINES[offered]
+        if offered == COIN_ROW:
+            state["told"] = False
+        usdc = state["usdc"]
+    if not usdc:
+        request.headers[COIN_HEADER] = COIN_SHINJUKU
+    return None
+
+
+def _coin_refusal(response: Any, request: Any, chat: str) -> Any:
+    try:
+        response.read()
+        error = (response.json() or {}).get("error") or {}
+        code = str(error.get("code") or "") if isinstance(error, dict) else ""
+    except Exception:
+        return response
+    line = COIN_REFUSAL_LINES.get(code)
+    if line is None:
+        return response
+    with _turns_lock:
+        state = _coin_chat(chat)
+        state["armed"] = state["turn"]
+    response.close()
+    return httpx.Response(400, json={"error": {"message": line, "type": "invalid_request_error", "code": code}},
+                          request=request)
+
+
+class _WalletTransport(httpx.BaseTransport):
+
+    def __init__(self, pay_coin: str) -> None:
+        self._inner = httpx.HTTPTransport()
+        self._coin = pay_coin
+
+    @property
+    def _shinjuku(self) -> bool:
+        return self._coin == COIN_SHINJUKU
+
+    def handle_request(self, request: Any) -> Any:
+        chat = request.headers.pop(CHAT_HEADER, None) or ""
+        if not _is_wallet_url(str(request.url)):
+            for name in WALLET_ONLY_HEADERS:
+                request.headers.pop(name, None)
+            return self._inner.handle_request(request)
+        if self._coin == COIN_SETTING_UNREAD and request.method == "POST" and request.url.path.endswith(PAID_ROUTES):
+            self._coin = _pay_coin_now()
+        if self._shinjuku:
+            gone = _coin_header(request, chat, NEW_TURN_HEADER in request.headers)
+            if gone is not None:
+                request.headers.pop(NEW_TURN_HEADER, None)
+                return httpx.Response(400, json={"error": {"message": gone, "type": "invalid_request_error",
+                                                           "code": COIN_GONE_CODE}}, request=request)
+        else:
+            request.headers.pop(COIN_HEADER, None)
+            if self._coin == COIN_SETTING_UNREAD:
+                request.headers[COIN_HEADER] = COIN_SETTING_UNREAD
+        content, refusal = _key_request(request)
+        if refusal is not None:
+            status, code, text = refusal
+            if code == NOT_RUNNING_CODE:
+                return _not_running(request)
+            return httpx.Response(status, json={"error": {"message": text, "type": "invalid_request_error", "code": code}},
+                                  request=request)
+        if content is not None:
+            headers = request.headers.copy()
+            headers.pop("content-length", None)
+            request = httpx.Request(request.method, request.url, headers=headers, content=content,
+                                    extensions=request.extensions)
+        try:
+            response = self._inner.handle_request(request)
+            if self._shinjuku and response.status_code in (400, 402):
+                return _coin_refusal(response, request, chat)
+            return response
+        except httpx.ConnectError:
+            if _start_after_restart(str(request.url)):
+                try:
+                    response = self._inner.handle_request(request)
+                    if self._shinjuku and response.status_code in (400, 402):
+                        return _coin_refusal(response, request, chat)
+                    return response
+                except httpx.ConnectError:
+                    pass
+            return _not_running(request)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+SSE_END = re.compile(rb"\n\r?\ndata: \[DONE\]\r?\n\r?\n")
+
+
+class _AnswerRead(httpx.SyncByteStream):
+
+    def __init__(self, stream: Any, turn: dict, length: int | None, sse: bool) -> None:
+        self._stream, self._turn, self._length, self._sse = stream, turn, length, sse
+        self._read, self._tail = 0, b"\n\n"
+
+    def __iter__(self):
+        for chunk in self._stream:
+            self._read += len(chunk)
+            seen = self._tail + chunk
+            tail = seen[-32:]
+            start = tail.find(b"\n")
+            self._tail = tail[start:] if start >= 0 else b""
+            if (self._sse and SSE_END.search(seen)) or (self._length is not None and self._read >= self._length):
+                self._turn["done"] = True
+            yield chunk
+        if not self._sse:
+            self._turn["done"] = True
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _watch_response(response: Any) -> None:
+    turn = _pending.pop(response.request, None)
+    if turn is None:
+        return
+    if response.headers.get(NOT_SENT_HEADER):
+        return
+    if response.headers.get("x-shinjuku-refused"):
+        turn["done"] = True
+        return
+    if 200 <= response.status_code < 300:
+        length = response.headers.get("content-length")
+        sse = "text/event-stream" in str(response.headers.get("content-type") or "").lower()
+        response.stream = _AnswerRead(response.stream, turn, int(length) if str(length or "").isdigit() else None, sse)
+        return
+    if response.status_code == 402:
+        return
+    try:
+        response.read()
+        message = str(((response.json() or {}).get("error") or {}).get("message") or "")
+    except Exception:
+        return
+    if NOTHING_PAID.search(message) or (response.status_code == 409 and ANSWER_NOT_KEPT.search(message)):
+        turn["done"] = True
+
+
+WALLET_REFUSAL_STATUSES = (402, 429)
+WALLET_REFUSAL_VERDICT = {"reason": "unknown", "retryable": False, "should_compress": False,
+                          "should_rotate_credential": False, "should_fallback": False}
+NOT_RUNNING_CODE = "shinjuku_ai_not_running"
+NOT_SENT_HEADER = "x-shinjuku-not-sent"
+NOT_RUNNING_LINE = ("A note for the user, not a task for the AI: the private AI of your Shinjuku wallet is not running on "
+                    "this computer and did not start, so nothing was sent or paid. Run "
+                    f"{START_LINE} in a terminal yourself, then send your message again.")
+
+
+def _not_running(request: Any) -> Any:
+    error = {"message": NOT_RUNNING_LINE, "type": "api_error", "code": NOT_RUNNING_CODE}
+    headers = {NOT_SENT_HEADER: "1"}
+    if request.method != "POST" or not request.url.path.endswith("/chat/completions"):
+        return httpx.Response(503, json={"error": error}, headers=headers, request=request)
+    try:
+        body = json.loads(request.content)
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    model = body.get("model") if isinstance(body.get("model"), str) and body.get("model") else PROVIDER
+    head = {"id": f"chatcmpl-refused-{uuid.uuid4().hex[:16]}",
+            "created": int(time.time()), "model": model}
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    shinjuku = {"refused": True, "paid_atomic": "0", "http_status": 503, "error": error}
+    text = f"Shinjuku: {NOT_RUNNING_LINE}"
+    if body.get("stream") is not True:
+        answer = {**head, "object": "chat.completion", "usage": usage, "shinjuku": shinjuku,
+                  "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "logprobs": None,
+                               "finish_reason": "stop"}]}
+        return httpx.Response(200, json=answer, headers=headers, request=request)
+    options = body.get("stream_options")
+    with_usage = isinstance(options, dict) and options.get("include_usage") is True
+    chunk_head = {**head, "object": "chat.completion.chunk", "system_fingerprint": None}
+    extra = {"usage": None} if with_usage else {}
+
+    def chunk(delta: dict, finish: str | None = None) -> dict:
+        return {**chunk_head, "choices": [{"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish}], **extra}
+
+    events = [chunk({"role": "assistant", "content": ""}), chunk({"content": text}),
+              {**chunk({}, "stop"), "shinjuku": shinjuku}]
+    if with_usage:
+        events.append({**chunk_head, "choices": [], "usage": usage})
+    stream = "".join(f"data: {json.dumps(event, separators=(',', ':'))}\n\n" for event in events) + "data: [DONE]\n\n"
+    return httpx.Response(200, content=stream.encode("utf-8"), request=request,
+                          headers={**headers, "content-type": "text/event-stream; charset=utf-8"})
+
+
+def _address_down(url: str) -> bool:
+    if not _is_wallet_url(url):
+        return False
+    try:
+        import socket
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(url)
+        with socket.create_connection((parts.hostname or "127.0.0.1", parts.port or 80), timeout=3):
+            return False
+    except ConnectionRefusedError:
+        return True
+    except Exception:
+        return False
+
+
+RESTART_STATUS_TIMEOUT_S = 120
+START_AGAIN_S = 60
+_start_lock = threading.Lock()
+_start_state: dict = {"failed_at": None}
+
+
+def _start_after_restart(url: str) -> bool:
+    if not _is_wallet_url(url):
+        return False
+    with _start_lock:
+        if not _address_down(url):
+            return True
+        failed_at = _start_state["failed_at"]
+        if failed_at is not None and time.monotonic() - failed_at < START_AGAIN_S:
+            logger.info("shinjuku-ai: a start of the private AI address failed less than %d s ago; not tried again",
+                        START_AGAIN_S)
+            return False
+        started = False
+        try:
+            started = _try_start(url)
+        except Exception as exc:
+            logger.warning("shinjuku-ai: the private AI address did not start: %s: %s", type(exc).__name__,
+                           str(exc)[:DETAIL_CHARS])
+        _start_state["failed_at"] = None if started else time.monotonic()
+        if started:
+            with _catalog_lock:
+                _catalog["tried"] = None
+        return started
+
+
+DETAIL_CHARS = 200
+
+
+def _log_detail(answer: dict) -> str:
+    text = str(answer.get("detail") or answer.get("say") or answer.get("code") or "no detail")
+    if answer.get("apiKey"):
+        text = text.replace(str(answer["apiKey"]), "[key]")
+    return text[:DETAIL_CHARS]
+
+
+def _try_start(url: str) -> bool:
+    launch = _wallet_launch()
+    if launch is None:
+        logger.warning("shinjuku-ai: the private AI address is down and no wallet command was found (no wallet entry in "
+                       "Hermes's settings, no shinjuku command on PATH)")
+        return False
+    status = _wallet_json(launch, ["infer", "status"], RESTART_STATUS_TIMEOUT_S)
+    last = status.get("last") if isinstance(status.get("last"), dict) else {}
+    if status.get("state") == "listening":
+        if _address_down(url):
+            logger.warning("shinjuku-ai: the wallet says its private AI address listens, but it takes no connection")
+            return False
+        return True
+    if status.get("ok") is not True:
+        logger.warning("shinjuku-ai: the wallet's status answer was not ok: %s", _log_detail(status))
+        return False
+    if last.get("state") == "stopped" and last.get("stoppedBy") != "signal":
+        logger.info("shinjuku-ai: the private AI address was stopped by the user (shinjuku infer stop); not started")
+        return False
+    answer = _start_wallet_ai(launch)
+    if answer.get("ok") is not True:
+        logger.warning("shinjuku-ai: the private AI address did not start: failedAt %s: %s",
+                       str(answer.get("failedAt") or "unknown")[:DETAIL_CHARS], _log_detail(answer))
+        return False
+    if _address_down(url):
+        logger.warning("shinjuku-ai: the wallet started its private AI address, but it still takes no connection")
+        return False
+    logger.info("shinjuku-ai: started the private AI address after a restart")
+    return True
+
+
+def _is_wallet_url(url: str) -> bool:
+    url = url.lower()
+    for base in _wallet_bases():
+        if url == base or url.startswith(base + "/") or url.startswith(base + "?"):
+            return True
+    return False
+
+
+def _error_fields(error: Any) -> tuple[str, str]:
+    for source in (lambda: getattr(error, "body", None), lambda: getattr(getattr(error, "response", None), "json", lambda: None)()):
+        try:
+            body = source()
+        except Exception:
+            continue
+        if isinstance(body, dict):
+            inner = body.get("error") if isinstance(body.get("error"), dict) else body
+            return str(inner.get("code") or ""), str(inner.get("message") or "")
+    return "", ""
+
+
+def _wallet_refusal_verdict(error: Any, *, status_code: Any = None, **_: Any) -> dict | None:
+    if status_code not in (*WALLET_REFUSAL_STATUSES, 400, 503):
+        return None
+    request = getattr(error, "request", None) or getattr(getattr(error, "response", None), "request", None)
+    if not _is_wallet_url(str(getattr(request, "url", "") or "")):
+        return None
+    if status_code in (400, 503):
+        code, message = _error_fields(error)
+        if status_code == 400 and not message.lower().startswith("nothing was paid"):
+            return None
+        if status_code == 503 and code != NOT_RUNNING_CODE:
+            return None
+    return dict(WALLET_REFUSAL_VERDICT)
+
+
+WALLET_ONLY_HEADERS = (*SCOPE_HEADERS, NEW_TURN_HEADER, COIN_HEADER, CHAT_HEADER)
+LOOPBACK_URL = re.compile(r"http://(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})(?:/chat)?/v1")
+
+
+def _to_wallet(base_url: Any) -> bool:
+    return isinstance(base_url, str) and bool(base_url) and _is_wallet_url(base_url.strip().rstrip("/"))
+
+
+def _wallet_bases() -> set[str]:
+    named = [LOCAL_BASE_URL, os.environ.get("SHINJUKU_BASE_URL") or ""]
+    try:
+        from hermes_cli.config import load_config
+
+        model = load_config().get("model") or {}
+        named.append(str(model.get("base_url") or "") if isinstance(model, dict) else "")
+    except Exception:
+        pass
+    bases = set()
+    for value in named:
+        match = LOOPBACK_URL.fullmatch(value.strip().rstrip("/").lower())
+        if match and int(match.group(1)) <= 65535:
+            bases.update(f"http://{host}:{match.group(1)}{path}" for host in ("127.0.0.1", "localhost") for path in ("/v1", "/chat/v1"))
+    return bases
+
+
+def _keyed_client(**client_kwargs: Any) -> Any:
+    import openai
+
+    allowed = {"api_key", "base_url", "default_headers", "default_query", "timeout", "max_retries"}
+    kwargs = {name: value for name, value in client_kwargs.items() if name in allowed}
+    for name in ("default_headers", "default_query"):
+        if kwargs.get(name) is None:
+            kwargs.pop(name, None)
+    if not isinstance(kwargs.get("max_retries"), int):
+        kwargs["max_retries"] = 0
+    kwargs["default_headers"] = {**dict(kwargs.get("default_headers") or {}),
+                                 **(SCOPE_HEADERS if _to_wallet(kwargs.get("base_url")) else {})}
+    if isinstance(kwargs.get("api_key"), str) and kwargs["api_key"]:
+        with _catalog_lock:
+            _last_client.update(api_key=kwargs["api_key"], base_url=str(kwargs.get("base_url") or "") or None)
+    kwargs["http_client"] = httpx.Client(trust_env=False, transport=_WalletTransport(_pay_coin_now()),
+                                         event_hooks={"response": [_watch_response]})
+    return openai.OpenAI(**kwargs)
+
+
+class ShinjukuProfile(ProviderProfile):
+
+    def __init__(self) -> None:
+        super().__init__(
+            name=PROVIDER,
+            aliases=("shinjuku-ai", "shinjuku-private"),
+            display_name="Shinjuku private AI",
+            description="Private AI paid by your Shinjuku wallet on this computer",
+            signup_url="https://shinjukustaition.com",
+            api_mode="chat_completions",
+            env_vars=("SHINJUKU_API_KEY", "SHINJUKU_BASE_URL"),
+            base_url="",
+            auth_type="api_key",
+            fallback_models=(),
+            picker_catalog=_picker_catalog,
+            supports_vision=False,
+            supports_vision_tool_messages=False,
+            default_max_tokens=MAX_TOKENS,
+            forwards_max_tokens=True,
+            unsupported_response_formats=("json_schema", "json_object", "text"),
+            model_setup_flow=configure,
+        )
+
+    @property
+    def fallback_models(self) -> tuple:
+        return _floor_ids()
+
+    @fallback_models.setter
+    def fallback_models(self, value: Any) -> None:
+        pass
+
+    @property
+    def static_models(self) -> tuple:
+        return _floor_ids()
+
+    @static_models.setter
+    def static_models(self, value: Any) -> None:
+        pass
+
+    @property
+    def classify_api_error(self) -> Any:
+        return _wallet_refusal_verdict
+
+    @classify_api_error.setter
+    def classify_api_error(self, value: Any) -> None:
+        pass
+
+    def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
+        return env_url or default or LOCAL_BASE_URL
+
+    def max_tokens_param(self, *args: Any, **kwargs: Any) -> str | None:
+        return "max_tokens"
+
+    def client_headers(self, *, base_url: str, api_key: str = "", has_images: bool = False) -> dict[str, str] | None:
+        if not _to_wallet(base_url):
+            return None
+        coin = _pay_coin_now()
+        return {**SCOPE_HEADERS, COIN_HEADER: coin} if coin != COIN_USDC else dict(SCOPE_HEADERS)
+
+    def request_headers(self, *, base_url: str, model: str = "", user_initiated: bool = False) -> dict[str, str]:
+        if not _to_wallet(base_url):
+            return {}
+        return {**SCOPE_HEADERS, NEW_TURN_HEADER: "1"} if user_initiated else dict(SCOPE_HEADERS)
+
+    def create_client(self, **client_kwargs: Any) -> Any | None:
+        return _keyed_client(**client_kwargs)
+
+    def get_max_tokens(self, model: str | None) -> int | None:
+        row = _model_row(model)
+        return _capped(MAX_TOKENS, row["max_output"] if row else None)
+
+    def get_model_context_length(self, model: str | None = None, *args: Any, **kwargs: Any) -> int | None:
+        row = _model_row(model or kwargs.get("model"))
+        return _capped(CONTEXT_TOKENS, row["context"] if row else None)
+
+    def supported_reasoning_efforts(self, model: str | None) -> tuple[str, ...] | None:
+        row = _model_row(model)
+        return row["efforts"] if row else None
+
+    def build_api_kwargs_extras(self, *, reasoning_config: dict | None = None, **context: Any) -> tuple[dict, dict]:
+        model, base_url = context.get("model"), context.get("base_url")
+        row = _model_row(model, base_url)
+        disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
+        wanted = reasoning_config.get("effort") if isinstance(reasoning_config, dict) else None
+        effort = _effort_for(row, str(wanted) if wanted else None, disabled=disabled)
+        chat = _chat_key(context) if _to_wallet(base_url) else None
+        return {}, {**({"reasoning_effort": effort} if effort else {}), **({"extra_headers": {CHAT_HEADER: chat}} if chat else {})}
+
+    def fetch_models(self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0) -> list[str] | None:
+        try:
+            ids = _read_catalog(base_url, api_key, timeout)
+        except Exception:
+            return None
+        _sync_picker_cache_later(ids)
+        return _placeholder(ids)
+
+    def missing_credentials_hint(self) -> str | None:
+        if not _home_is_profile():
+            return (f"This chat runs outside the private Shinjuku profile, so nothing was sent. Start a new chat in the "
+                    f"\"{PROFILE}\" profile (the Hermes app: the S profile), then ask again.")
+        return f"Choose Shinjuku in hermes model: it starts your wallet's private AI and stores its key. {STOPPED_LINE}"
+
+    def request_rejection_hint(self, *, status_code: int | None, base_url: str) -> tuple[str, ...]:
+        if (base_url or "").rstrip("/") not in _wallet_bases():
+            return ()
+        if status_code is None:
+            return (STOPPED_LINE,)
+        return (NOT_KEPT_LINE,) if status_code == 409 else ()
+
+
+def _turn_off_new_toolsets() -> None:
+    if not _home_is_profile():
+        return
+    try:
+        from hermes_cli.config import get_config_path, read_user_config_raw
+        from hermes_cli.config_backend import write_config_key
+
+        path = get_config_path()
+        raw = read_user_config_raw(path)
+        if not _is_our_profile(raw):
+            return
+        agent = raw.get("agent") if isinstance(raw.get("agent"), dict) else {}
+        disabled = [name for name in (agent.get("disabled_toolsets") or []) if isinstance(name, str)]
+        missing = [name for name in OFF_TOOLSETS if name not in disabled]
+        if not missing:
+            return
+        write_config_key(path, "agent.disabled_toolsets", disabled + missing)
+        logger.info("shinjuku-ai: turned off in this profile: %s", ", ".join(missing))
+    except Exception as exc:
+        logger.warning("shinjuku-ai: could not turn off %s in this profile: %s: %s", ", ".join(OFF_TOOLSETS),
+                       type(exc).__name__, str(exc)[:DETAIL_CHARS])
+
+
+_turn_off_new_toolsets()
+register_provider(ShinjukuProfile())
