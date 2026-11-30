@@ -1,11 +1,61 @@
 from __future__ import annotations
 
+import logging
+import re
+import sys
+
+PUBLISH_PARAMS = ("layer", "base_name", "module_name", "fingerprint", "staging")
+PLUGIN_BASE_NAME = re.compile(r"_hermes_user_provider_[0-9a-f]{10}_(?:hermes_)?shinjuku_ai")
+
+
+def _quiet_log(message: str) -> None:
+    try:
+        logging.getLogger(__name__).info(message)
+    except Exception:
+        pass
+
+
+def _guard_hermes_publish() -> None:
+    try:
+        import inspect
+
+        import providers.plugin_reload as hermes_reload
+
+        current = getattr(hermes_reload, "_publish", None)
+        if not callable(current) or getattr(current, "_shinjuku_guard", False):
+            return
+        params = list(inspect.signature(current).parameters.values())[:len(PUBLISH_PARAMS)]
+        if (tuple(param.name for param in params) != PUBLISH_PARAMS
+                or any(param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD) for param in params)):
+            _quiet_log("shinjuku-ai: this Hermes publishes provider plugins differently; the restart guard is off")
+            return
+    except Exception as exc:
+        _quiet_log(f"shinjuku-ai: the restart guard is off: {type(exc).__name__}")
+        return
+
+    def guarded(layer, base_name, module_name, fingerprint, staging, *args, **kwargs):
+        try:
+            ours = isinstance(base_name, str) and PLUGIN_BASE_NAME.fullmatch(base_name) is not None
+            registry, hosted = getattr(staging, "registry", None), getattr(staging, "hosted", None)
+            empty = isinstance(registry, dict) and not registry and not hosted
+        except Exception:
+            ours = empty = False
+        if ours and empty:
+            _quiet_log("shinjuku-ai: skipped an empty registration of the Shinjuku AI provider (Hermes provider-load race)")
+            return None
+        return current(layer, base_name, module_name, fingerprint, staging, *args, **kwargs)
+
+    guarded._shinjuku_guard = True
+    hermes_reload._publish = guarded
+
+
+_guard_hermes_publish()
+
 import hashlib
 import json
-import logging
 import os
-import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -35,7 +85,7 @@ KEY_LABEL = "shinjuku-wallet"
 CMD = ".cmd" if os.name == "nt" else ""
 START_LINE = f"shinjuku{CMD} infer start"
 TOR_LINE = ("Your Shinjuku wallet uses Tor, and Tor may not have started; nothing was asked or paid. Choose Shinjuku again "
-            f"in hermes model in a minute. If it fails again, run shinjuku{CMD} setup and answer yes to \"Use Tor?\" (your "
+            f"in hermes model. If it fails again, run shinjuku{CMD} setup and answer yes to \"Use Tor?\" (your "
             "wallet and its money stay as they are).")
 TOR_OFF_LINE = ("Tor is off, so Shinjuku's server sees your IP address when you ask an AI (it keeps no log of it); to hide "
                 "it, turn Tor on: press [o] on the shinjuku home screen, or ask your AI app to turn Tor on.")
@@ -121,13 +171,16 @@ def _local_get(base_url: str | None, path: str, api_key: str | None, timeout: fl
 CATALOG_TTL_S = 300
 CATALOG_RETRY_S = 30
 LOOKUP_TIMEOUT_S = 5
+SEND_LOOKUP_TIMEOUT_S = 13
 _catalog: dict = {"rows": {}, "at": None, "tried": None, "reading": None, "names": {}, "alts": {}}
 NAMES_KEPT = 200
 _last_client: dict = {"api_key": None, "base_url": None}
 _catalog_lock = threading.Lock()
 PICKER_WORDS = "the model picker (the arrow in the chat box)"
 LIST_UNREAD_LINE = ("The private model list could not be read from your Shinjuku wallet just now, so this message was not "
-                    "sent. Send it again in a moment.")
+                    "sent. Send it again.")
+SEND_LIST_UNREAD_LINE = ("Shinjuku could not read the private model list over Tor this time, so nothing was sent or paid. "
+                         "Send your message again.")
 
 
 def _not_offered_line(model: str | None) -> str:
@@ -136,8 +189,8 @@ def _not_offered_line(model: str | None) -> str:
             "In Hermes in a terminal: /model.")
 
 
-def _model_refusal(model: Any) -> tuple[int, str, str] | None:
-    row, current = _model_lookup(model if isinstance(model, str) else None)
+def _model_refusal(model: Any, *, for_send: bool = False) -> tuple[int, str, str] | None:
+    row, current = _model_lookup(model if isinstance(model, str) else None, for_send=for_send)
     if row is not None:
         return None
     if current:
@@ -154,6 +207,47 @@ def _plain_text(value: Any) -> str | None:
         return None
     text = re.sub(r"[\x00-\x1f\x7f]", "", value).strip()[:80]
     return text or None
+
+
+NO_LIMIT_ATOMIC = "18446744073709551615"
+NO_LIMITS_LINE = ("No limit is set for one payment or for any 24 hours: each answer costs the price quoted for it, paid "
+                  "from your private balance. To set a limit, run in a terminal: shinjuku limits")
+
+
+def _usdc_words(atomic: str) -> str:
+    whole, part = divmod(int(atomic), 1_000_000)
+    return f"{whole}.{part:06d}".rstrip("0").rstrip(".")
+
+
+def _limit_of(fields: Any, key: str) -> str | None:
+    value = fields.get(key) if isinstance(fields, dict) else None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,20}", value):
+        return None
+    return "none" if value == NO_LIMIT_ATOMIC else value
+
+
+def _caps_line(caps: Any, limits: Any = None) -> str | None:
+    payment, session = _limit_of(caps, "maxPaymentAtomic"), _limit_of(caps, "maxSessionAtomic")
+    parts = []
+    set_payment, set_session = payment not in (None, "none"), session not in (None, "none")
+    if set_payment and set_session:
+        parts.append(f"The wallet pays at most {_usdc_words(payment)} USDC for one request "
+                     f"and {_usdc_words(session)} USDC until it stops.")
+    elif set_payment:
+        parts.append(f"The wallet pays at most {_usdc_words(payment)} USDC for one request.")
+    elif set_session:
+        parts.append(f"The wallet pays at most {_usdc_words(session)} USDC until it stops.")
+    own_payment = _limit_of(limits, "maxPaymentAtomic") if isinstance(limits, dict) else None
+    own_day = _limit_of(limits, "maxSessionAtomic") if isinstance(limits, dict) else None
+    own = [f"{_usdc_words(v)} USDC {words}" for v, words in ((own_payment, "for one payment"), (own_day, "in any 24 hours"))
+           if v not in (None, "none")]
+    if own:
+        parts.append(f"Your own limits also apply: at most {' and '.join(own)}.")
+    if parts:
+        return " ".join(parts)
+    limits_unknown = not isinstance(limits, dict) or any(
+        key in limits and _limit_of(limits, key) is None for key in ("maxPaymentAtomic", "maxSessionAtomic"))
+    return NO_LIMITS_LINE if payment == "none" and session == "none" and not limits_unknown else None
 
 
 def _plain_name(model: str | None) -> str | None:
@@ -304,7 +398,8 @@ def _row_of(model: str) -> dict | None:
     return rows.get(model) or rows.get(_catalog["alts"].get(model, ""))
 
 
-def _model_lookup(model: str | None, base_url: str | None = None) -> tuple[dict | None, bool]:
+def _model_lookup(model: str | None, base_url: str | None = None, *, for_send: bool = False,
+                  _retried: bool = False) -> tuple[dict | None, bool]:
     if not model:
         return None, False
     now = time.monotonic()
@@ -312,7 +407,8 @@ def _model_lookup(model: str | None, base_url: str | None = None) -> tuple[dict 
         reading = _catalog["reading"]
         if _catalog["at"] is not None and now - _catalog["at"] < CATALOG_TTL_S:
             return _row_of(model), True
-        if reading is None and _catalog["tried"] is not None and now - _catalog["tried"] < CATALOG_RETRY_S:
+        if (not for_send and reading is None and _catalog["tried"] is not None
+                and now - _catalog["tried"] < CATALOG_RETRY_S):
             return _row_of(model), False
         mine = reading is None
         if mine:
@@ -322,7 +418,8 @@ def _model_lookup(model: str | None, base_url: str | None = None) -> tuple[dict 
         try:
             api_key, known_url = _credentials()
             if api_key:
-                _read_catalog(base_url if _wallet_address(base_url) else known_url, api_key, LOOKUP_TIMEOUT_S)
+                _read_catalog(base_url if _wallet_address(base_url) else known_url, api_key,
+                              SEND_LOOKUP_TIMEOUT_S if for_send else LOOKUP_TIMEOUT_S)
         except Exception:
             pass
         finally:
@@ -330,10 +427,46 @@ def _model_lookup(model: str | None, base_url: str | None = None) -> tuple[dict 
                 _catalog["reading"] = None
             reading.set()
     else:
-        reading.wait(LOOKUP_TIMEOUT_S + 1)
+        reading.wait((SEND_LOOKUP_TIMEOUT_S if for_send else LOOKUP_TIMEOUT_S) + 1)
     with _catalog_lock:
         current = _catalog["at"] is not None and time.monotonic() - _catalog["at"] < CATALOG_TTL_S
-        return _row_of(model), current
+        row = _row_of(model)
+    if for_send and not mine and not current and not _retried:
+        return _model_lookup(model, base_url, for_send=True, _retried=True)
+    return row, current
+
+
+def _kept_row(model: str | None) -> dict | None:
+    if not model:
+        return None
+    with _catalog_lock:
+        return _row_of(model) if _catalog["at"] is not None else None
+
+
+def _refresh_catalog_later(model: str | None) -> None:
+    if not model:
+        return
+    with _catalog_lock:
+        fresh = _catalog["at"] is not None and time.monotonic() - _catalog["at"] < CATALOG_TTL_S
+        if fresh or _catalog["reading"] is not None or _refresh_state["pending"]:
+            return
+        _refresh_state["pending"] = True
+
+    def run() -> None:
+        try:
+            _model_lookup(model)
+        finally:
+            with _catalog_lock:
+                _refresh_state["pending"] = False
+
+    try:
+        threading.Thread(target=run, name="shinjuku-ai-catalog", daemon=True).start()
+    except Exception:
+        with _catalog_lock:
+            _refresh_state["pending"] = False
+
+
+_refresh_state: dict = {"pending": False}
 
 
 def _model_row(model: str | None, base_url: str | None = None) -> dict | None:
@@ -415,7 +548,7 @@ def _wallet_json(launch: tuple, words: list, timeout: float) -> dict:
         run = subprocess.run([*prefix, *words, "--json"], capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=env, cwd=cwd, **flags)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "state": "failed", "detail": f"it did not answer in {timeout:g} s"}
+        return {"ok": False, "state": "failed", "detail": f"it did not answer in {timeout:g} s", "timedOut": True}
     except OSError as exc:
         return {"ok": False, "state": "failed", "detail": f"it did not start ({type(exc).__name__})"}
     for line in reversed((run.stdout or "").splitlines()):
@@ -482,7 +615,8 @@ MARKER = "shinjuku_ai"
 AUX_TASKS = ("compression", "title_generation", "background_review", "approval", "review", "mcp", "vision",
              "memory_query_rewrite", "tts_audio_tags", "voice_chat", "triage_specifier", "kanban_decomposer",
              "profile_describer", "goal_judge", "group_router", "curator", "monitor", "moa_reference", "moa_aggregator")
-OFF_TOOLSETS = ("tts", "image_gen", "video_gen", "x_search", "browser", "browser-use", "web", "search")
+OFF_TOOLSETS = ("tts", "image_gen", "video_gen", "x_search", "browser", "browser-use", "web", "search", "desktop_ui",
+                "delegation", "cronjob")
 NO_PAGE_READS_BACKEND = "ddgs"
 WALLET_AI_TOOLS = ("inference_chat", "inference_models", "inference_server")
 WALLET_SERVER = "shinjuku"
@@ -496,24 +630,50 @@ PINNED_KEYS = {("fallback_providers",), ("delegation", "fallback_providers"), ("
 NOT_OURS_LINE = (f"A Hermes profile named \"{PROFILE}\" already exists and Shinjuku did not make it, so nothing was "
                  f"changed. Rename or delete that profile (hermes profile delete {PROFILE}), then choose Shinjuku again "
                  "in hermes model.")
-COST_LINE = ("In Hermes each message costs more than a short question, because Hermes sends its own instructions "
-             "and tools with it (the model list's prices are for one short question). A first message costs about 0.0052 USDC with DeepSeek, 0.022 USDC with HY4 and "
-             "0.071 USDC with Kimi, so DeepSeek is the cheapest. Each message is priced by its own length, so the price "
+COST_LINE = ("In Hermes a message can cost more than a short question, because Hermes sends its own instructions "
+             "and tools with it (the model list's prices are for one short question). The larger models (HY4, Kimi) cost "
+             "more for each message. Each message is priced by its own length, so the price "
              "changes from one message to the next; a long chat costs more, because Hermes sends the chat so far with "
              "each message. Each tool step is one more paid answer. When an answer is cut off, Hermes asks again with a "
              "longer answer limit (up to about 6,100 words), and each new try is paid at its own price.")
 PRIVATE_GROUP_LINE = (f"Only the models under \"Shinjuku private AI\" in {PICKER_WORDS} are private. The setup hides the other "
                       "AI companies' models there; if one shows up later (for example after an update of Hermes or a new "
                       "sign-in), choosing it sends your next message to that company, not privately.")
-WEB_SEARCH_OFF_LINE = ("Hermes's web search is off in this profile, because it would show your IP address to the search "
-                       "sites. Use your main Hermes profile for web search.")
+WEB_SEARCH_OFF_LINE = ("Hermes's web search is off in the profile shinjuku, because it would show your IP address to the "
+                       "search sites. Use your main Hermes profile for web search.")
+SOUL_WEB_SEARCH_MARK = "Web search is turned off in this Hermes profile"
+SOUL_WEB_SEARCH_LINE = (SOUL_WEB_SEARCH_MARK + ", because it would show the user's IP address to the search sites. When "
+                        "the user asks you to search the web, do not look for a search tool (also not with tool_search): "
+                        "say in one plain sentence that web search is off in this profile and that the user's main Hermes "
+                        "profile has it, then help with what you already know. Do not look up or pay a paid data "
+                        "service for it unless the user asks for that; you may offer it in one sentence and then wait, "
+                        "for example: \"Web search is off in this private profile. I can look for a paid data service "
+                        "for this, which costs a small amount; do you want that?\" Never advise an outside page reader "
+                        "or search service here (web.extract_backend other than ddgs) or turning web tools on: the "
+                        "Shinjuku wallet's tools open the user's links.")
+SOUL_NO_NETWORK_MARK = "In this Hermes profile, do not use the terminal or any other tool to reach the internet"
+SOUL_NO_NETWORK_LINE = (SOUL_NO_NETWORK_MARK + " (no curl, wget, ping, browser, no web address in desktop_preview (the app "
+                        "loads it without Tor), and no download by pip, npm or git), and do "
+                        "not wait for a wallet result (no sleep and no timer for it): a network command there does not use "
+                        "the wallet's Tor, so it can "
+                        "show the user's IP address, and each step of yours is paid from the user's money. When the user "
+                        "asks for such a command, say in one plain sentence that this profile reaches the internet only "
+                        "through the Shinjuku wallet's tools and that the user's main Hermes profile can run it. For the "
+                        "balance, payments, sends and paid links, use the Shinjuku wallet tools; when a wallet answer says "
+                        "the wallet goes on by itself, tell the user that instead of waiting.")
+SOUL_WALLET_TOOLS_MARK = "To use the Shinjuku wallet in this Hermes profile"
+SOUL_WALLET_TOOLS_LINE = (SOUL_WALLET_TOOLS_MARK + ", call its tools by their own names at once, with no tool_describe step "
+                          "first: mcp__shinjuku__wallet_balance and mcp__shinjuku__wallet_receipts take {} (no arguments). "
+                          "Each step of yours is paid.")
+SOUL_LINES = ((SOUL_WEB_SEARCH_MARK, SOUL_WEB_SEARCH_LINE), (SOUL_NO_NETWORK_MARK, SOUL_NO_NETWORK_LINE),
+              (SOUL_WALLET_TOOLS_MARK, SOUL_WALLET_TOOLS_LINE))
 PROFILE_LINES = (
     f"Your Hermes profile \"{PROFILE}\" is for private AI: every answer comes from the private model you choose, paid "
     "from your Shinjuku wallet's private balance. Titles, summaries and Hermes's other helper tasks use the same private "
     "model, and the profile has no speech, image or search service of its own.",
     WEB_SEARCH_OFF_LINE,
-    "In this profile Hermes does not send the links you type to a web service, and it opens no browser: only the "
-    "wallet's tools open a link, over Tor when Tor is on.",
+    f"In the profile {PROFILE} Hermes does not send the links you type to a web service, and its browser and preview tools "
+    "are off: the wallet's tools open a paid link, over Tor when Tor is on.",
     PRIVATE_GROUP_LINE,
     COST_LINE,
     "Your other Hermes profiles stay as they are.",
@@ -589,6 +749,8 @@ def _private_config(cfg: dict, wallet_server: dict | None, pay_coin: str | None 
     agent = cfg.setdefault("agent", {})
     disabled = [name for name in (agent.get("disabled_toolsets") or []) if isinstance(name, str)]
     agent["disabled_toolsets"] = disabled + [name for name in OFF_TOOLSETS if name not in disabled]
+    if os.name == "nt":
+        cfg.setdefault("display", {})["program_status"] = False
     cfg.setdefault("tools", {}).setdefault("tool_search", {})["enabled"] = "on"
     catalog = cfg.get("model_catalog") if isinstance(cfg.get("model_catalog"), dict) else {}
     ours = {PROVIDER, "shinjuku-ai", "shinjuku-private"}
@@ -766,6 +928,14 @@ def _apply(choice: str, base_url: str, api_key: str, wallet_server: dict | None,
     cfg = load_config()
     _private_config(cfg, wallet_server, pay_coin)
     save_config(cfg, merge_existing=True, preserve_keys=PINNED_KEYS)
+    try:
+        from hermes_constants import get_hermes_home
+
+        if _home_is_profile():
+            _keep_soul_line(str(get_hermes_home()))
+    except Exception as exc:
+        logger.warning("shinjuku-ai: could not write the Shinjuku lines into this profile's SOUL.md: %s: %s",
+                       type(exc).__name__, str(exc)[:DETAIL_CHARS])
     with _catalog_lock:
         ids = list(_catalog["rows"])
     if ids:
@@ -810,14 +980,33 @@ def _plain_address(base_url: str) -> str:
     return url[: -len("/chat/v1")] + "/v1" if LOCAL_URL.fullmatch(url) and url.endswith("/chat/v1") else url
 
 
+def _list_unread_body(exc: Exception) -> bool:
+    try:
+        body = json.loads(exc.read().decode("utf-8"))
+    except Exception:
+        return False
+    error = body.get("error") if isinstance(body, dict) else None
+    return isinstance(error, dict) and error.get("code") == "inference_model_list_unread"
+
+
 def _profile_address(base_url: str, api_key: str) -> str:
     plain = _plain_address(base_url)
     chat = _chat_address(plain)
-    try:
-        _local_get(chat, "/models", api_key, 5)
-        return chat
-    except Exception:
-        return plain
+    for wait in (5, SEND_LOOKUP_TIMEOUT_S + 2):
+        try:
+            _local_get(chat, "/models", api_key, wait)
+            return chat
+        except urllib.error.HTTPError as exc:
+            return chat if exc.code == 503 and _list_unread_body(exc) else plain
+        except (TimeoutError, socket.timeout):
+            continue
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                continue
+            return plain
+        except Exception:
+            return plain
+    return plain
 
 
 def setup_from_wallet(request: Any) -> dict:
@@ -843,7 +1032,7 @@ def setup_from_wallet(request: Any) -> dict:
     except Exception:
         return {"ok": False, "code": "model_list_unread",
                 "say": "Hermes could not read the private model list from your wallet just now. Run the wallet's setup "
-                       "step for Hermes again in a moment."}
+                       "step for Hermes again."}
     own_id = request.get("modelId")
     if model not in offered and isinstance(own_id, str) and own_id in offered:
         model = own_id
@@ -933,7 +1122,7 @@ def configure(config: dict, current_model: str | None, args: Any) -> None:
         print("Hermes could not read the private model list from your wallet just now, so Hermes was not set to "
               "Shinjuku.")
         print(f"The private AI address still runs on this computer. To stop it, run shinjuku{CMD} infer stop.")
-        print("Run hermes model again in a moment.")
+        print("Run hermes model again.")
         note_setup_failure("auth")
         return
     model_cfg = here_cfg.get("model") if isinstance(here_cfg.get("model"), dict) else {}
@@ -976,11 +1165,11 @@ def configure(config: dict, current_model: str | None, args: Any) -> None:
     print(f"Hermes now uses {_plain_name(choice)} through your Shinjuku wallet. Each answer is paid from your private balance.")
     if pay_coin == COIN_SHINJUKU:
         print(_coin_paid_line(coin_row))
-    print(COST_LINE)
-    caps = answer.get("caps") or {}
-    if caps.get("maxPaymentAtomic"):
-        print(f"The wallet pays at most {int(caps['maxPaymentAtomic']) / 1_000_000:g} USDC for one request "
-              f"and {int(caps.get('maxSessionAtomic', 0)) / 1_000_000:g} USDC until it stops.")
+    if in_place:
+        print(COST_LINE)
+    line = _caps_line(answer.get("caps"), answer.get("limits"))
+    if line:
+        print(line)
     if in_place:
         print(WEB_SEARCH_OFF_LINE)
     else:
@@ -1087,13 +1276,13 @@ def _key_request(request: Any) -> tuple[bytes | None, tuple[int, str, str] | Non
         again = turn is not None and not turn["done"]
     sent = body
     if not again:
-        refusal = _model_refusal(body.get("model"))
+        refusal = _model_refusal(body.get("model"), for_send=True)
         if refusal is not None:
             if refusal[1] == "shinjuku_model_list_unread" and _address_down(str(request.url)):
                 if _start_after_restart(str(request.url)):
-                    refusal = _model_refusal(body.get("model"))
+                    refusal = _model_refusal(body.get("model"), for_send=True)
                 else:
-                    refusal = (503, NOT_RUNNING_CODE, NOT_RUNNING_LINE)
+                    refusal = (503, NOT_RUNNING_CODE, SLOW_START_LINE if _start_state["slow"] else NOT_RUNNING_LINE)
             if refusal is not None:
                 return None, refusal
         body = _cut_cap(body)
@@ -1201,6 +1390,8 @@ class _WalletTransport(httpx.BaseTransport):
             for name in WALLET_ONLY_HEADERS:
                 request.headers.pop(name, None)
             return self._inner.handle_request(request)
+        if request.method == "POST" and request.url.path.endswith(PAID_ROUTES) and _stopped():
+            return _not_running(request, USER_STOP_LINE, USER_STOP_CODE)
         if self._coin == COIN_SETTING_UNREAD and request.method == "POST" and request.url.path.endswith(PAID_ROUTES):
             self._coin = _pay_coin_now()
         if self._shinjuku:
@@ -1217,7 +1408,9 @@ class _WalletTransport(httpx.BaseTransport):
         if refusal is not None:
             status, code, text = refusal
             if code == NOT_RUNNING_CODE:
-                return _not_running(request)
+                return _not_running(request, text)
+            if code == "shinjuku_model_list_unread":
+                return _not_running(request, SEND_LIST_UNREAD_LINE, code)
             return httpx.Response(status, json={"error": {"message": text, "type": "invalid_request_error", "code": code}},
                                   request=request)
         if content is not None:
@@ -1239,6 +1432,8 @@ class _WalletTransport(httpx.BaseTransport):
                     return response
                 except httpx.ConnectError:
                     pass
+            if _stopped():
+                return _not_running(request, USER_STOP_LINE, USER_STOP_CODE)
             return _not_running(request)
 
     def close(self) -> None:
@@ -1301,13 +1496,61 @@ WALLET_REFUSAL_VERDICT = {"reason": "unknown", "retryable": False, "should_compr
                           "should_rotate_credential": False, "should_fallback": False}
 NOT_RUNNING_CODE = "shinjuku_ai_not_running"
 NOT_SENT_HEADER = "x-shinjuku-not-sent"
-NOT_RUNNING_LINE = ("A note for the user, not a task for the AI: the private AI of your Shinjuku wallet is not running on "
-                    "this computer and did not start, so nothing was sent or paid. Run "
-                    f"{START_LINE} in a terminal yourself, then send your message again.")
+NOT_RUNNING_LINE = ("The private AI of your Shinjuku wallet is not running on this computer and did not start, so "
+                    "nothing was sent or paid. Only you can do this (the AI cannot do it for you): run "
+                    f"{START_LINE} in a terminal, then send your message again.")
+SLOW_START_LINE = ("Your Shinjuku wallet's private connection (Tor) was slow to start, so nothing was sent or paid. "
+                   "Send your message again: Shinjuku starts it again.")
+SLOW_START_STAGES = ("not_listening_stopped", "not_listening_other_start", "not_listening_not_stopped",
+                     "not_launched_out_of_time")
 
 
-def _not_running(request: Any) -> Any:
-    error = {"message": NOT_RUNNING_LINE, "type": "api_error", "code": NOT_RUNNING_CODE}
+STOP_FILE = "ai-stop.json"
+USER_STOP_CODE = "shinjuku_stopped_by_user"
+USER_STOP_LINE = ("Stopped. No new AI step is paid. To go on, type a new message (in Hermes in a terminal: type "
+                  "/shinjuku-ask with nothing after it first).")
+HOME_FOLDER = ".shinjuku-shield"
+OLDER_HOME_FOLDER = ".carbon-shielded-wallet"
+
+
+def _holds_wallet(folder: str) -> bool:
+    if os.path.isfile(os.path.join(folder, "config.json")):
+        return True
+    try:
+        return any(entry.is_dir() and os.path.isfile(os.path.join(entry.path, "wallet.json")) for entry in os.scandir(folder))
+    except OSError:
+        return False
+
+
+def _wallet_home() -> str:
+    try:
+        from hermes_cli.config import load_config
+
+        servers = load_config().get("mcp_servers")
+        entry = servers.get(WALLET_SERVER) if isinstance(servers, dict) else None
+        env = entry.get("env") if isinstance(entry, dict) else None
+        home = env.get("SHIELDED_WALLET_HOME") if isinstance(env, dict) else None
+        if isinstance(home, str) and home.strip():
+            return os.path.abspath(os.path.expanduser(home.strip()))
+    except Exception:
+        pass
+    home = os.environ.get("SHIELDED_WALLET_HOME", "").strip()
+    if home:
+        return os.path.abspath(os.path.expanduser(home))
+    current = os.path.join(os.path.expanduser("~"), HOME_FOLDER)
+    older = os.path.join(os.path.expanduser("~"), OLDER_HOME_FOLDER)
+    return older if not _holds_wallet(current) and _holds_wallet(older) else current
+
+
+def _stopped() -> bool:
+    try:
+        return os.path.exists(os.path.join(_wallet_home(), STOP_FILE))
+    except Exception:
+        return False
+
+
+def _not_running(request: Any, line: str = NOT_RUNNING_LINE, code: str = NOT_RUNNING_CODE) -> Any:
+    error = {"message": line, "type": "api_error", "code": code}
     headers = {NOT_SENT_HEADER: "1"}
     if request.method != "POST" or not request.url.path.endswith("/chat/completions"):
         return httpx.Response(503, json={"error": error}, headers=headers, request=request)
@@ -1321,7 +1564,7 @@ def _not_running(request: Any) -> Any:
             "created": int(time.time()), "model": model}
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     shinjuku = {"refused": True, "paid_atomic": "0", "http_status": 503, "error": error}
-    text = f"Shinjuku: {NOT_RUNNING_LINE}"
+    text = f"Shinjuku: {line}"
     if body.get("stream") is not True:
         answer = {**head, "object": "chat.completion", "usage": usage, "shinjuku": shinjuku,
                   "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "logprobs": None,
@@ -1363,11 +1606,15 @@ def _address_down(url: str) -> bool:
 RESTART_STATUS_TIMEOUT_S = 120
 START_AGAIN_S = 60
 _start_lock = threading.Lock()
-_start_state: dict = {"failed_at": None}
+_start_state: dict = {"failed_at": None, "slow": False}
 
 
 def _start_after_restart(url: str) -> bool:
+    _start_state["slow"] = False
     if not _is_wallet_url(url):
+        return False
+    if _stopped():
+        logger.info("shinjuku-ai: the user's Stop holds; the private AI address is not started")
         return False
     with _start_lock:
         if not _address_down(url):
@@ -1383,7 +1630,7 @@ def _start_after_restart(url: str) -> bool:
         except Exception as exc:
             logger.warning("shinjuku-ai: the private AI address did not start: %s: %s", type(exc).__name__,
                            str(exc)[:DETAIL_CHARS])
-        _start_state["failed_at"] = None if started else time.monotonic()
+        _start_state["failed_at"] = None if started or _start_state["slow"] else time.monotonic()
         if started:
             with _catalog_lock:
                 _catalog["tried"] = None
@@ -1420,6 +1667,9 @@ def _try_start(url: str) -> bool:
         logger.info("shinjuku-ai: the private AI address was stopped by the user (shinjuku infer stop); not started")
         return False
     answer = _start_wallet_ai(launch)
+    no_lease = "holds no server lease" in " ".join(str(answer.get(key) or "") for key in ("detail", "error", "say"))
+    _start_state["slow"] = answer.get("ok") is not True and not no_lease and (
+        answer.get("timedOut") is True or str(answer.get("failedAt") or "") in SLOW_START_STAGES)
     if answer.get("ok") is not True:
         logger.warning("shinjuku-ai: the private AI address did not start: failedAt %s: %s",
                        str(answer.get("failedAt") or "unknown")[:DETAIL_CHARS], _log_detail(answer))
@@ -1576,6 +1826,12 @@ class ShinjukuProfile(ProviderProfile):
         return {**SCOPE_HEADERS, NEW_TURN_HEADER: "1"} if user_initiated else dict(SCOPE_HEADERS)
 
     def create_client(self, **client_kwargs: Any) -> Any | None:
+        try:
+            from agent.auxiliary_client import _aux_probe_active
+            if _aux_probe_active():
+                return None
+        except (ImportError, AttributeError):
+            pass
         return _keyed_client(**client_kwargs)
 
     def get_max_tokens(self, model: str | None) -> int | None:
@@ -1583,7 +1839,9 @@ class ShinjukuProfile(ProviderProfile):
         return _capped(MAX_TOKENS, row["max_output"] if row else None)
 
     def get_model_context_length(self, model: str | None = None, *args: Any, **kwargs: Any) -> int | None:
-        row = _model_row(model or kwargs.get("model"))
+        wanted = model or kwargs.get("model")
+        row = _kept_row(wanted)
+        _refresh_catalog_later(wanted)
         return _capped(CONTEXT_TOKENS, row["context"] if row else None)
 
     def supported_reasoning_efforts(self, model: str | None) -> tuple[str, ...] | None:
@@ -1621,6 +1879,98 @@ class ShinjukuProfile(ProviderProfile):
         return (NOT_KEPT_LINE,) if status_code == 409 else ()
 
 
+def _keep_soul_line(home: str) -> None:
+    soul = os.path.join(home, "SOUL.md")
+    if os.path.islink(soul):
+        logger.info("shinjuku-ai: this profile's SOUL.md is a link; the Shinjuku lines were not written into it")
+        return
+    text = ""
+    if os.path.exists(soul):
+        with open(soul, encoding="utf-8-sig") as handle:
+            text = handle.read()
+    changed = 0
+    for mark, line in SOUL_LINES:
+        at = text.find(mark)
+        if at >= 0:
+            end = text.find("\n", at)
+            end = len(text) if end < 0 else end
+            if text[at:end] != line:
+                text = text[:at] + line + text[end:]
+                changed += 1
+    missing = [line for mark, line in SOUL_LINES if mark not in text]
+    if not missing and not changed:
+        return
+    try:
+        from hermes_cli.default_soul import DEFAULT_SOUL_MD, is_legacy_template_soul
+
+        if not text.strip() or is_legacy_template_soul(text):
+            text = DEFAULT_SOUL_MD
+    except Exception:
+        pass
+    new = ((text.rstrip() + "\n\n" if text.strip() else "") + "\n\n".join(missing) + "\n") if missing else text
+    temp = os.path.join(home, f".SOUL.md.shinjuku-ai.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(temp, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(new)
+        os.replace(temp, soul)
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
+    logger.info("shinjuku-ai: the web search, no-network and wallet tools lines are in this profile's SOUL.md (%d written "
+                "now, %d updated)", len(missing), changed)
+
+
+def _keep_profile_settings() -> None:
+    if not _home_is_profile():
+        return
+    _turn_off_new_toolsets()
+    try:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.config import get_config_path, read_user_config_raw
+
+        if _is_our_profile(read_user_config_raw(get_config_path())):
+            _keep_soul_line(str(get_hermes_home()))
+    except Exception as exc:
+        logger.warning("shinjuku-ai: could not write the Shinjuku lines into this profile's SOUL.md: %s: %s",
+                       type(exc).__name__, str(exc)[:DETAIL_CHARS])
+
+
+TOOLSETS_FILE = "shinjuku_ai_toolsets.json"
+
+
+def _read_toolsets_record() -> list[str] | None:
+    from hermes_constants import get_hermes_home
+
+    try:
+        text = (get_hermes_home() / TOOLSETS_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    names = data.get("added") if isinstance(data, dict) else None
+    return list(dict.fromkeys(n for n in names if isinstance(n, str))) if isinstance(names, list) else None
+
+
+def _write_toolsets_record(names: list[str]) -> None:
+    from hermes_constants import get_hermes_home
+
+    path = get_hermes_home() / TOOLSETS_FILE
+    part = path.with_name(TOOLSETS_FILE + ".part")
+    part.write_text(json.dumps({"added": list(names)}), encoding="utf-8")
+    os.replace(part, path)
+
+
+def _toolsets_plan(disabled: list[str], recorded: list[str] | None) -> tuple[list[str], list[str], list[str]]:
+    ours = list(recorded) if recorded is not None else [name for name in disabled if name in OFF_TOOLSETS]
+    stale = [name for name in ours if name not in OFF_TOOLSETS]
+    kept = [name for name in disabled if name not in stale]
+    missing = [name for name in OFF_TOOLSETS if name not in kept]
+    new_record = list(dict.fromkeys([name for name in ours if name in OFF_TOOLSETS] + missing))
+    return kept + missing, new_record, ours
+
+
 def _turn_off_new_toolsets() -> None:
     if not _home_is_profile():
         return
@@ -1634,15 +1984,30 @@ def _turn_off_new_toolsets() -> None:
             return
         agent = raw.get("agent") if isinstance(raw.get("agent"), dict) else {}
         disabled = [name for name in (agent.get("disabled_toolsets") or []) if isinstance(name, str)]
-        missing = [name for name in OFF_TOOLSETS if name not in disabled]
-        if not missing:
-            return
-        write_config_key(path, "agent.disabled_toolsets", disabled + missing)
-        logger.info("shinjuku-ai: turned off in this profile: %s", ", ".join(missing))
+        try:
+            recorded = _read_toolsets_record()
+        except Exception as exc:
+            logger.warning("shinjuku-ai: could not read %s, so the toolsets stay as they are for now: %s: %s", TOOLSETS_FILE,
+                           type(exc).__name__, str(exc)[:DETAIL_CHARS])
+        else:
+            new_list, new_record, ours = _toolsets_plan(disabled, recorded)
+            if new_list != disabled:
+                _write_toolsets_record(list(dict.fromkeys(ours + new_record)))
+                write_config_key(path, "agent.disabled_toolsets", new_list)
+                added = [name for name in new_list if name not in disabled]
+                removed = [name for name in disabled if name not in new_list]
+                logger.info("shinjuku-ai: toolsets in this profile: turned off %s; turned on again %s (this plugin's own, "
+                            "no longer off)", ", ".join(added) or "none", ", ".join(removed) or "none")
+            if new_record != recorded:
+                _write_toolsets_record(new_record)
+        display = raw.get("display") if isinstance(raw.get("display"), dict) else {}
+        if os.name == "nt" and display.get("program_status") is not False:
+            write_config_key(path, "display.program_status", False)
+            logger.info("shinjuku-ai: program-status reports off in this profile (Windows)")
     except Exception as exc:
         logger.warning("shinjuku-ai: could not turn off %s in this profile: %s: %s", ", ".join(OFF_TOOLSETS),
                        type(exc).__name__, str(exc)[:DETAIL_CHARS])
 
 
-_turn_off_new_toolsets()
+_keep_profile_settings()
 register_provider(ShinjukuProfile())

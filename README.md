@@ -66,9 +66,8 @@ prompt and the tool list. A first request is about 47 KB. Its price follows the 
 lists each model's price live.
 
 In Hermes each message costs more than the short question that the wallet's setup quotes, because Hermes sends its
-own instructions and tools with it. For example, a first message cost about 0.0052 USDC with DeepSeek, 0.022 USDC with
-HY4 and 0.071 USDC with Kimi when this was written (the wallet's setup shows the same examples); the model list gives
-today's rates. Each message is priced by its own length, so the price changes
+own instructions and tools with it; the model list gives today's prices for a short question, and `/shinjuku-payments`
+in Hermes shows what each answer cost. Each message is priced by its own length, so the price changes
 from one message to the next; a long chat costs more, because Hermes sends the chat so far with each message.
 
 - Each tool step of a task is one more request.
@@ -115,8 +114,17 @@ from one message to the next; a long chat costs more, because Hermes sends the c
   processor that Lyber uses can read it too. This is not end-to-end encryption.
 - In the `shinjuku` profile, Hermes's helper tasks (titles, summaries, approvals and the others) use the same private
   model, with no fallback service, no external memory and no cloud speech (see the next section).
-- Hermes's web search is off in this profile, because it would show your IP address to the search sites. Use your
-  main Hermes profile for web search.
+- Hermes's web search is off in the profile shinjuku, because it would show your IP address to the search sites. Use
+  your main Hermes profile for web search. The plugin also writes one line into that profile's `SOUL.md` that tells the
+  model so; then the model can answer a search request in plain words without first paying for a step that looks for a
+  search tool (the answer itself is paid as usual). The same line tells it never to advise an outside page reader or
+  search service there (`web.extract_backend` other than `ddgs`, which reads no page) or turning web tools on: that would
+  send the links you type to an outside service without Tor; the wallet's tools open the links you give. A second line there tells the model not to use the terminal or another
+  tool to reach the internet (also no web address in the app's preview pane), and not to wait (sleep) for a wallet
+  result (a network command there does not use the wallet's Tor, and each step is paid); for money it uses the wallet's
+  tools. A third line tells it to call the wallet's balance and receipts tools by name at once, without a paid look-up
+  step first. On Windows the plugin turns off Hermes's terminal status reports in
+  that profile (`display.program_status`), which showed as raw text there.
 - A tool that you turn on yourself (a browser, another plugin) sends its own data to its own service.
 - Hermes keeps your conversations on this computer (its session history and memory files). Private payment does not
   remove them.
@@ -139,12 +147,12 @@ what you ask.
 | `voice.auto_tts` | `false` | Spoken answers send the answer text to a speech service. |
 | `web.keyless_fallback`, `web.keyless_rescue` | `false` | They send search words to other search services when your search service fails. |
 | `web.extract_backend` | `ddgs` | The Hermes app turns a link you type into a link reference, and Hermes has a web service (Exa, Firecrawl, Keenable or another) read the page before the AI sees your message. That service sees the link. `ddgs` (DuckDuckGo) can search but cannot read pages, so in this profile Hermes reads no link itself. The wallet's tools open paid links, over Tor when Tor is on. |
-| `agent.disabled_toolsets` | adds `tts`, `image_gen`, `video_gen`, `x_search`, `browser`, `browser-use`, `web`, `search` | These tools send your text to their own services (speech, image and video generation, X search). The browser tools open a page from this computer's IP address, outside the wallet and Tor. Hermes's web search is off too: it would show your IP address to the search sites. Use your main Hermes profile for web search. |
-| `tools.tool_search.enabled` | `on` | The AI service takes at most 32 tools in one request. Tool search keeps a desktop request at 19 tools. |
+| `agent.disabled_toolsets` | adds `tts`, `image_gen`, `video_gen`, `x_search`, `browser`, `browser-use`, `web`, `search`, `desktop_ui`, `delegation`, `cronjob` | These tools send your text to their own services (speech, image and video generation, X search). The browser tools open a page from this computer's IP address, outside the wallet and Tor. Hermes's web search is off too: it would show your IP address to the search sites. Use your main Hermes profile for web search. Sub-agents (`delegation`) and scheduled jobs (`cronjob`) run paid AI steps in the background with no one asking, so the AI cannot start new ones in this profile (a sub-agent or a job that already runs is not stopped by this). The plugin keeps a list of the names it added (`shinjuku_ai_toolsets.json` in the profile folder): a name that a later version no longer turns off is turned on again at the next start, and a name you turned off yourself stays off. |
+| `tools.tool_search.enabled` | `on` | The AI service takes at most 32 tools in one request. Tool search keeps a desktop request at 15 tools. |
 | `model_catalog.excluded_providers` | every other provider Hermes knows at setup (your own entries stay) | Hermes lists the AI companies this computer is signed in to in every profile. This hides them, so the model box shows only "Shinjuku private AI". A provider that a later Hermes adds is not in the list. |
 | `mcp_servers.shinjuku.tools.exclude` | adds `inference_chat`, `inference_models`, `inference_server` | The main model is already the private AI. These wallet tools would pay a second model for the same chat. |
 | `shinjuku_ai.profile` | `true` | It marks the profile as made by Shinjuku. The setup never changes a `shinjuku` profile without it. |
-| `shinjuku_ai.payCoin` | `shinjuku` or `usdc`, only after the setup asked | Your answer to "Pay your private AI in SHINJUKU? Each answer costs 25% below the AI service's own price (15% in USDC), plus Shinjuku's fee." (the percents are the ones your wallet reports from Shinjuku's server). The setup asks it only when your wallet holds SHINJUKU and its private AI can take it. With `shinjuku`, each answer is paid from your SHINJUKU balance while your wallet says it can pay in SHINJUKU; when it no longer says so, Hermes tells you once in that chat, with nothing paid, that answers are paid in USDC now. When that balance is too low for an answer, nothing is paid and Hermes tells you so; then `/retry` pays that turn in USDC, its tool steps too, and your next message goes back to SHINJUKU. When Hermes cannot read this setting, the wallet starts no new payment and Hermes tells you so; a payment already made can still finish or give its earlier answer. |
+| `shinjuku_ai.payCoin` | `shinjuku` or `usdc`, only after the setup asked | Your answer to "Pay your private AI in SHINJUKU? Each answer costs 25% below the AI service's own price (15% in USDC), plus Shinjuku's fee." (the percents are the ones your wallet reports from Shinjuku's server). The setup asks it only when your wallet holds SHINJUKU and its private AI can take it. With `shinjuku`, each answer is paid from your SHINJUKU balance while your wallet says it can pay in SHINJUKU; when it no longer says so, Hermes tells you once in that chat, with nothing paid, that answers are paid in USDC now. When that balance is too low for an answer, nothing is paid and Hermes tells you so; then `/retry` pays that turn in USDC, its tool steps too, and your next message goes back to SHINJUKU. When Hermes cannot read this setting and your wallet offers SHINJUKU, the wallet starts no new payment and Hermes tells you so; a payment already made can still finish or give its earlier answer. When your wallet has no SHINJUKU, or does not offer it at that time, that answer is paid in USDC. |
 
 The setup changes nothing in your other profiles. Hermes itself adds `gateway: multiplex_profiles: true` to your main
 profile's `config.yaml` the first time you chat in the `shinjuku` profile. That is Hermes's own setting for serving
@@ -153,12 +161,20 @@ more than one profile, not a setting of this plugin.
 ## When something goes wrong
 
 - "The private AI did not start": the line after it says why. When your wallet's Tor did not start, choose Shinjuku again
-  in `hermes model` in a minute; if it fails again, run `shinjuku setup` (`shinjuku.cmd setup` on Windows) and answer
+  in `hermes model`; if it fails again, run `shinjuku setup` (`shinjuku.cmd setup` on Windows) and answer
   yes to "Use Tor?". Your wallet and its money stay as they are.
-- "A note for the user, not a task for the AI: the private AI of your Shinjuku wallet is not running on this computer
-  and did not start" (in the chat): you
+- "The private AI of your Shinjuku wallet is not running on this computer and did not start" (in the chat): you
   stopped it (`shinjuku infer stop`), or a start after a restart did not work. Nothing was sent or paid. Run
   `shinjuku infer start` (`shinjuku.cmd infer start` on Windows), then send your message again.
+- An answer goes on and on, with paid steps you did not ask for: press "Stop AI steps" in the Shinjuku panel of the
+  Hermes app (it shows while an answer of the private AI runs, and for two minutes after its last paid step). The step running at that moment
+  still finishes and is paid (its price shows in the panel); every later step is not sent and not paid, and the chat shows
+  "Shinjuku: Stopped. No new AI step is paid." Type a new message to go on (in Hermes's terminal chat, or in another profile: type
+  /shinjuku-ask with nothing after it first; it asks nothing and pays nothing). In this profile Hermes also starts no paid step by itself after a
+  background task ends. When you quit the Hermes app while an answer runs, Hermes first says that the agent keeps
+  running; this plugin stops its next paid step (a step already running finishes and is paid). (Stopped steps are refused also when Hermes
+  reaches the wallet without this plugin.) The Stop works only with a wallet that refuses AI steps by itself while
+  it holds (its AI address and its AI tools); this plugin ships with such a wallet, never alone.
 - When Hermes sends the same request again because the answer did not arrive, the wallet does not pay again: it keeps
   the first payment. A try with a longer answer limit after a cut answer is a new request, paid at its own price.
 - `/retry` after a full answer asks the model again and pays once for the new answer. `/retry` after an answer that
@@ -193,6 +209,12 @@ So you know before you install:
   the model box lists the private models also before the wallet answers, and Hermes accepts a switch to one of them in a
   chat that already has a model) and stores the wallet's local key in that profile's own key store through Hermes.
   It reads your current profile's settings to copy the wallet's tools. It changes no setting of another profile: the main Hermes home gets only the plugin's files.
+- **A guard inside Hermes:** when it loads, the plugin wraps one step of Hermes's own plugin loading (the step that
+  records which providers a plugin registered, `providers.plugin_reload._publish`), for as long as Hermes runs. The
+  wrap skips only an empty record for this plugin. Hermes can make one when two of its threads load the plugin at the
+  same time, for example after a restart of the computer, and it would hide the `shinjuku` model until Hermes restarts
+  ("Unknown provider 'shinjuku'"). Every other record, also of other plugins, goes through unchanged. When the
+  step looks different in a later Hermes, the plugin leaves it alone.
 - **No telemetry:** the plugin sends no usage reports. It has no updater and no Python packages of its own.
 - **The wallet is a separate program:** the npm package `shinjuku`, which you install yourself. It is not part of
   this repository.
