@@ -1,56 +1,8 @@
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
-import sys
-
-PUBLISH_PARAMS = ("layer", "base_name", "module_name", "fingerprint", "staging")
-PLUGIN_BASE_NAME = re.compile(r"_hermes_user_provider_[0-9a-f]{10}_(?:hermes_)?shinjuku_ai")
-
-
-def _quiet_log(message: str) -> None:
-    try:
-        logging.getLogger(__name__).info(message)
-    except Exception:
-        pass
-
-
-def _guard_hermes_publish() -> None:
-    try:
-        import inspect
-
-        import providers.plugin_reload as hermes_reload
-
-        current = getattr(hermes_reload, "_publish", None)
-        if not callable(current) or getattr(current, "_shinjuku_guard", False):
-            return
-        params = list(inspect.signature(current).parameters.values())[:len(PUBLISH_PARAMS)]
-        if (tuple(param.name for param in params) != PUBLISH_PARAMS
-                or any(param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD) for param in params)):
-            _quiet_log("shinjuku-ai: this Hermes publishes provider plugins differently; the restart guard is off")
-            return
-    except Exception as exc:
-        _quiet_log(f"shinjuku-ai: the restart guard is off: {type(exc).__name__}")
-        return
-
-    def guarded(layer, base_name, module_name, fingerprint, staging, *args, **kwargs):
-        try:
-            ours = isinstance(base_name, str) and PLUGIN_BASE_NAME.fullmatch(base_name) is not None
-            registry, hosted = getattr(staging, "registry", None), getattr(staging, "hosted", None)
-            empty = isinstance(registry, dict) and not registry and not hosted
-        except Exception:
-            ours = empty = False
-        if ours and empty:
-            _quiet_log("shinjuku-ai: skipped an empty registration of the Shinjuku AI provider (Hermes provider-load race)")
-            return None
-        return current(layer, base_name, module_name, fingerprint, staging, *args, **kwargs)
-
-    guarded._shinjuku_guard = True
-    hermes_reload._publish = guarded
-
-
-_guard_hermes_publish()
-
 import hashlib
 import json
 import os
@@ -158,6 +110,8 @@ def _local_get(base_url: str | None, path: str, api_key: str | None, timeout: fl
     address = _wallet_address(base_url or LOCAL_BASE_URL)
     if address is None:
         raise ValueError("not the wallet's local address")
+    if not _installed_here():
+        raise ValueError("this Hermes profile does not hold the Shinjuku plugin")
     url = address + path
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     headers = dict(SCOPE_HEADERS)
@@ -174,7 +128,16 @@ LOOKUP_TIMEOUT_S = 5
 SEND_LOOKUP_TIMEOUT_S = 13
 _catalog: dict = {"rows": {}, "at": None, "tried": None, "reading": None, "names": {}, "alts": {}}
 NAMES_KEPT = 200
-_last_client: dict = {"api_key": None, "base_url": None}
+_last_client: dict = {}
+
+
+def _home_key() -> str:
+    try:
+        from hermes_constants import hermes_home_key
+
+        return hermes_home_key()
+    except Exception:
+        return ""
 _catalog_lock = threading.Lock()
 PICKER_WORDS = "the model picker (the arrow in the chat box)"
 LIST_UNREAD_LINE = ("The private model list could not be read from your Shinjuku wallet just now, so this message was not "
@@ -362,7 +325,6 @@ def _sync_picker_cache(ids: list[str]) -> None:
 
 
 def _sync_picker_cache_later(ids: list[str]) -> None:
-    import contextvars
 
     context = contextvars.copy_context()
     timer = threading.Timer(SYNC_AFTER_S, lambda: context.run(_sync_picker_cache, ids))
@@ -380,8 +342,10 @@ def _placeholder(ids: list[str]) -> list[str]:
 
 
 def _credentials() -> tuple[str | None, str | None]:
+    if not _installed_here():
+        return None, None
     with _catalog_lock:
-        api_key, base_url = _last_client["api_key"], _last_client["base_url"]
+        api_key, base_url = _last_client.get(_home_key(), (None, None))
     if api_key:
         return api_key, base_url or LOCAL_BASE_URL
     try:
@@ -825,10 +789,10 @@ def _ask_pay_coin(row: dict, saved: str | None) -> str:
 
 def _read_yaml(path: Any) -> dict | None:
     try:
-        import hermes_yaml
+        from hermes_yaml import safe_load
         if not path.exists():
             return {}
-        data = hermes_yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        data = safe_load(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return None
@@ -1374,6 +1338,20 @@ def _coin_refusal(response: Any, request: Any, chat: str) -> Any:
                           request=request)
 
 
+class _NotHereTransport(httpx.BaseTransport):
+
+    def handle_request(self, request: Any) -> Any:
+        return _not_running(request, NOT_HERE_LINE, NOT_HERE_CODE)
+
+
+def _not_here_client(**client_kwargs: Any) -> Any:
+    import openai
+
+    return openai.OpenAI(api_key=str(client_kwargs.get("api_key") or "") or "none",
+                         base_url=str(client_kwargs.get("base_url") or "") or LOCAL_BASE_URL, max_retries=0,
+                         http_client=httpx.Client(trust_env=False, transport=_NotHereTransport()))
+
+
 class _WalletTransport(httpx.BaseTransport):
 
     def __init__(self, pay_coin: str) -> None:
@@ -1385,6 +1363,8 @@ class _WalletTransport(httpx.BaseTransport):
         return self._coin == COIN_SHINJUKU
 
     def handle_request(self, request: Any) -> Any:
+        if not _installed_here():
+            return _not_running(request, NOT_HERE_LINE, NOT_HERE_CODE)
         chat = request.headers.pop(CHAT_HEADER, None) or ""
         if not _is_wallet_url(str(request.url)):
             for name in WALLET_ONLY_HEADERS:
@@ -1505,6 +1485,9 @@ SLOW_START_STAGES = ("not_listening_stopped", "not_listening_other_start", "not_
                      "not_launched_out_of_time")
 
 
+NOT_HERE_CODE = "shinjuku_ai_not_in_this_profile"
+NOT_HERE_LINE = (f"Shinjuku's private AI is not set up in this Hermes profile, so nothing was sent or paid. Use the "
+                 f"Hermes profile {PROFILE} for it.")
 STOP_FILE = "ai-stop.json"
 USER_STOP_CODE = "shinjuku_stopped_by_user"
 USER_STOP_LINE = ("Stopped. No new AI step is paid. To go on, type a new message (in Hermes in a terminal: type "
@@ -1755,7 +1738,7 @@ def _keyed_client(**client_kwargs: Any) -> Any:
                                  **(SCOPE_HEADERS if _to_wallet(kwargs.get("base_url")) else {})}
     if isinstance(kwargs.get("api_key"), str) and kwargs["api_key"]:
         with _catalog_lock:
-            _last_client.update(api_key=kwargs["api_key"], base_url=str(kwargs.get("base_url") or "") or None)
+            _last_client[_home_key()] = (kwargs["api_key"], str(kwargs.get("base_url") or "") or None)
     kwargs["http_client"] = httpx.Client(trust_env=False, transport=_WalletTransport(_pay_coin_now()),
                                          event_hooks={"response": [_watch_response]})
     return openai.OpenAI(**kwargs)
@@ -1808,6 +1791,9 @@ class ShinjukuProfile(ProviderProfile):
     def classify_api_error(self, value: Any) -> None:
         pass
 
+    def listed(self) -> bool:
+        return _installed_here() and super().listed()
+
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
         return env_url or default or LOCAL_BASE_URL
 
@@ -1832,6 +1818,8 @@ class ShinjukuProfile(ProviderProfile):
                 return None
         except (ImportError, AttributeError):
             pass
+        if not _installed_here():
+            return _not_here_client(**client_kwargs)
         return _keyed_client(**client_kwargs)
 
     def get_max_tokens(self, model: str | None) -> int | None:
@@ -1901,7 +1889,7 @@ def _keep_soul_line(home: str) -> None:
     if not missing and not changed:
         return
     try:
-        from hermes_cli.default_soul import DEFAULT_SOUL_MD, is_legacy_template_soul
+        from hermes_cli.config import DEFAULT_SOUL_MD, is_legacy_template_soul
 
         if not text.strip() or is_legacy_template_soul(text):
             text = DEFAULT_SOUL_MD
@@ -2009,5 +1997,116 @@ def _turn_off_new_toolsets() -> None:
                        type(exc).__name__, str(exc)[:DETAIL_CHARS])
 
 
+_holds_cache: dict = {}
+_holds_lock = threading.Lock()
+
+
+def _manifest_field(folder: str, key: str) -> str | None:
+    for name in ("plugin.yaml", "plugin.yml"):
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            return None
+        try:
+            from hermes_yaml import safe_load
+
+            data = safe_load(text)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            value = data.get(key)
+            return None if value is None else str(value).strip()
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#") or ":" not in stripped:
+                continue
+            field, _, value = stripped.partition(":")
+            if field.strip().lstrip("\ufeff") == key:
+                return value.strip().strip("\"'")
+        return None
+    return None
+
+
+def _plugin_folders(home: str) -> list[tuple[str, str]]:
+    folders = (os.path.join(home, "plugins", "model-providers"), os.path.join(home, "plugins"))
+    stamp = []
+    for folder in folders:
+        try:
+            stamp.append(os.stat(folder).st_mtime_ns)
+        except OSError:
+            stamp.append(None)
+    key = (home, tuple(stamp))
+    with _holds_lock:
+        if key in _holds_cache:
+            return _holds_cache[key]
+    found = []
+    for flat, folder in enumerate(folders):
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(folder, name)
+            if (name.startswith(("_", ".")) or (flat and name == "model-providers")
+                    or not os.path.isfile(os.path.join(path, "__init__.py"))):
+                continue
+            if _manifest_field(path, "name") == PLUGIN_NAME and (not flat or _manifest_field(path, "kind") == "model-provider"):
+                found.append((name, f"model-providers/{name}"))
+    if found:
+        with _holds_lock:
+            if len(_holds_cache) > 64:
+                _holds_cache.clear()
+            _holds_cache[key] = found
+    return found
+
+
+def _holds_plugin(home: str) -> bool:
+    return bool(_plugin_folders(home))
+
+
+def _installed_here() -> bool:
+    try:
+        from hermes_constants import get_hermes_home
+
+        home = str(get_hermes_home())
+    except Exception:
+        return True
+    copies = _plugin_folders(home)
+    if not copies:
+        return False
+    try:
+        from hermes_cli.config import load_config
+
+        disabled = (load_config().get("plugins") or {}).get("disabled") or ()
+        disabled = {str(name) for name in disabled} if isinstance(disabled, (list, tuple, set)) else set()
+    except Exception:
+        return True
+    return PLUGIN_NAME not in disabled and any(not ({folder, nested} & disabled) for folder, nested in copies)
+
+
+def _profile_holds_plugin() -> bool:
+    try:
+        from hermes_cli import profiles
+
+        return _holds_plugin(str(profiles.get_profile_dir(PROFILE)))
+    except Exception:
+        return False
+
+
+def _register_process_wide(profile: ShinjukuProfile) -> None:
+    if not _home_is_profile() and _profile_holds_plugin():
+        return
+    try:
+        contextvars.Context().run(register_provider, profile)
+    except Exception as exc:
+        logger.info("shinjuku-ai: the process-wide copy of the provider was not registered: %s", type(exc).__name__)
+
+
 _keep_profile_settings()
-register_provider(ShinjukuProfile())
+_PROFILE = ShinjukuProfile()
+register_provider(_PROFILE)
+_register_process_wide(_PROFILE)

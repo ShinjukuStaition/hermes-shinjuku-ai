@@ -209,12 +209,13 @@ So you know before you install:
   the model box lists the private models also before the wallet answers, and Hermes accepts a switch to one of them in a
   chat that already has a model) and stores the wallet's local key in that profile's own key store through Hermes.
   It reads your current profile's settings to copy the wallet's tools. It changes no setting of another profile: the main Hermes home gets only the plugin's files.
-- **A guard inside Hermes:** when it loads, the plugin wraps one step of Hermes's own plugin loading (the step that
-  records which providers a plugin registered, `providers.plugin_reload._publish`), for as long as Hermes runs. The
-  wrap skips only an empty record for this plugin. Hermes can make one when two of its threads load the plugin at the
-  same time, for example after a restart of the computer, and it would hide the `shinjuku` model until Hermes restarts
-  ("Unknown provider 'shinjuku'"). Every other record, also of other plugins, goes through unchanged. When the
-  step looks different in a later Hermes, the plugin leaves it alone.
+- **Registered twice, through Hermes's public API only:** the plugin registers the `shinjuku` model with Hermes's
+  `register_provider` as Hermes loads it (for this Hermes profile), and once more for the whole Hermes process. When
+  two Hermes threads load the plugin at the same time (for example after a restart of the computer), Hermes can drop
+  the first record, and without the second one the `shinjuku` model would be gone until Hermes restarts ("Unknown
+  provider 'shinjuku'"). The second record is offered in the model lists only of a Hermes profile that holds this
+  plugin, and in a Hermes profile without the plugin it sends nothing and uses no key. The plugin changes none of
+  Hermes's own code.
 - **No telemetry:** the plugin sends no usage reports. It has no updater and no Python packages of its own.
 - **The wallet is a separate program:** the npm package `shinjuku`, which you install yourself. It is not part of
   this repository.
