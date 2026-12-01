@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import logging
 import re
@@ -106,11 +107,11 @@ def _wallet_address(base_url: Any) -> str | None:
     return url if match and int(match.group(1)) <= 65535 else None
 
 
-def _local_get(base_url: str | None, path: str, api_key: str | None, timeout: float) -> Any:
+def _local_get(base_url: str | None, path: str, api_key: str | None, timeout: float, *, setup: bool = False) -> Any:
     address = _wallet_address(base_url or LOCAL_BASE_URL)
     if address is None:
         raise ValueError("not the wallet's local address")
-    if not _installed_here():
+    if not setup and not _installed_here():
         raise ValueError("this Hermes profile does not hold the Shinjuku plugin")
     url = address + path
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
@@ -219,8 +220,9 @@ def _plain_name(model: str | None) -> str | None:
     return (row.get("name") if row else None) or model
 
 
-def _read_catalog(base_url: str | None, api_key: str | None, timeout: float, *, sync: bool = True) -> list[str]:
-    answer = _local_get(base_url, "/models", api_key, timeout)
+def _read_catalog(base_url: str | None, api_key: str | None, timeout: float, *, sync: bool = True,
+                  setup: bool = False) -> list[str]:
+    answer = _local_get(base_url, "/models", api_key, timeout, setup=setup)
     data = answer.get("data") if isinstance(answer, dict) else None
     if not isinstance(data, list):
         raise ValueError("the answer holds no model list")
@@ -591,6 +593,9 @@ PINNED_KEYS = {("fallback_providers",), ("delegation", "fallback_providers"), ("
                ("tools", "tool_search", "enabled"), ("auxiliary", "title_generation", "model_upgrade_enabled"),
                ("auxiliary", "background_review", "enabled"), ("model_catalog", "excluded_providers")} | {
     ("auxiliary", task, field) for task in AUX_TASKS for field in ("provider", "model", "base_url", "api_key", "fallback_chain")}
+LINKED_PROFILE_LINE = (f"The Hermes profile folder \"{PROFILE}\" is a link to another folder, so Shinjuku changed nothing "
+                       f"there. Make it a normal folder, or delete that profile (hermes profile delete {PROFILE}), then run "
+                       "this setup step again.")
 NOT_OURS_LINE = (f"A Hermes profile named \"{PROFILE}\" already exists and Shinjuku did not make it, so nothing was "
                  f"changed. Rename or delete that profile (hermes profile delete {PROFILE}), then choose Shinjuku again "
                  "in hermes model.")
@@ -804,6 +809,8 @@ def _profile_refusal() -> str | None:
         folder = profiles.get_profile_dir(PROFILE)
     except Exception as exc:
         return f"Hermes could not read its profiles here ({type(exc).__name__}), so nothing was changed."
+    if _is_link(folder) or _is_link(folder.parent):
+        return LINKED_PROFILE_LINE
     if folder.exists() and not _is_our_profile(_read_yaml(folder / "config.yaml")):
         return NOT_OURS_LINE
     return None
@@ -826,12 +833,22 @@ def _is_our_plugin(target: Any) -> bool:
     return f"name: {PLUGIN_NAME}" in (line.strip() for line in manifest) and OWN_CLASS_LINE in code
 
 
+def _is_link(path: Any) -> bool:
+    try:
+        if os.path.islink(path):
+            return True
+        return bool(getattr(os.lstat(path), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
+
+
 def _ours_or_half(target: Any) -> bool:
     try:
         names = {p.name for p in target.iterdir()}
     except OSError:
         return False
-    if names - {"plugin.yaml", "__init__.py", "__pycache__"} - {n for n in names if n.startswith(".") and n.endswith(".tmp")}:
+    if (names - {"plugin.yaml", "__init__.py", "__pycache__", "README.md", "LICENSE"}
+            - {n for n in names if n.startswith(".") and n.endswith(".tmp")}):
         return False
     try:
         if "plugin.yaml" in names and f"name: {PLUGIN_NAME}" not in (
@@ -839,7 +856,7 @@ def _ours_or_half(target: Any) -> bool:
             return False
         if "__init__.py" in names and OWN_CLASS_LINE not in (target / "__init__.py").read_text(encoding="utf-8-sig"):
             return False
-    except OSError:
+    except (OSError, ValueError):
         return False
     return True
 
@@ -848,10 +865,27 @@ def _install_self(folder: Any) -> None:
     from pathlib import Path
 
     here = Path(__file__).resolve().parent
-    target = Path(folder) / "plugins" / "model-providers" / here.name
+    target = Path(folder) / "plugins" / "model-providers" / PLUGIN_NAME
     if target.resolve() == here:
         return
-    shutil.copytree(here, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    if (any(_is_link(part) for part in (Path(folder), target.parent.parent, target.parent, target,
+                                           target / "__init__.py", target / "plugin.yaml"))
+            or target.parent.resolve() != Path(folder).resolve() / "plugins" / "model-providers"
+            or (target.exists() and (target.resolve() != Path(folder).resolve() / "plugins" / "model-providers" / PLUGIN_NAME
+                                     or not _ours_or_half(target)))):
+        logger.warning("shinjuku-ai: the profile's plugin folder is a link or holds another plugin; nothing written there")
+        _copy_lines.append(f"The Hermes profile {PROFILE} has a folder plugins/model-providers/{PLUGIN_NAME} that is a link "
+                           "or holds another plugin, so this setup did not write its plugin files there.")
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("__init__.py", "plugin.yaml"):
+        temporary = target / f".{name}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            shutil.copyfile(here / name, temporary)
+            os.replace(temporary, target / name)
+        finally:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
 
 
 def _install_in_main_home() -> bool:
@@ -865,14 +899,14 @@ def _install_in_main_home() -> bool:
         if target.resolve() == here:
             return True
         for part in (target.parent.parent, target.parent, target):
-            if part.is_symlink():
+            if _is_link(part):
                 return False
         if target.exists() and not _ours_or_half(target):
             return False
         target.mkdir(parents=True, exist_ok=True)
         for name in ("__init__.py", "plugin.yaml"):
             final = target / name
-            if final.is_symlink():
+            if _is_link(final):
                 return False
             data = (here / name).read_bytes()
             temp = target / f".{name}.{os.getpid()}.tmp"
@@ -881,6 +915,153 @@ def _install_in_main_home() -> bool:
         return _is_our_plugin(target)
     except Exception:
         return False
+
+
+_copy_lines: list[str] = []
+
+
+def _version_key(text: Any) -> tuple[int, ...] | None:
+    match = re.fullmatch(r"v?(\d{1,6}(?:\.\d{1,6}){0,3})", str(text or "").strip())
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def _same_or_newer(version: str | None) -> bool:
+    mine = _version_key(_manifest_field(os.path.dirname(os.path.abspath(__file__)), "version"))
+    theirs = _version_key(version)
+    if mine is None or theirs is None:
+        return False
+    width = max(len(mine), len(theirs))
+    return theirs + (0,) * (width - len(theirs)) >= mine + (0,) * (width - len(mine))
+
+
+def _other_copy(home: Any) -> tuple[str, str, str | None] | None:
+    from pathlib import Path
+
+    home = str(home)
+    providers = os.path.normcase(os.path.normpath(os.path.join(home, "plugins", "model-providers")))
+    flat_root = os.path.normcase(os.path.normpath(os.path.join(home, "plugins")))
+    cfg = _read_yaml(Path(home) / "config.yaml") or {}
+    plugins_cfg = cfg.get("plugins") if isinstance(cfg.get("plugins"), dict) else {}
+    disabled = plugins_cfg.get("disabled") or ()
+    disabled = {str(name) for name in disabled} if isinstance(disabled, (list, tuple, set)) else set()
+    if PLUGIN_NAME in disabled:
+        return None
+    for name, nested, path in _plugin_copies(home, fresh=True):
+        parent = os.path.normcase(os.path.normpath(os.path.dirname(path)))
+        if (parent == providers and os.path.normcase(name) == os.path.normcase(PLUGIN_NAME)) or {name, nested} & disabled:
+            continue
+        place = f"plugins/{name}" if parent == flat_root else f"plugins/model-providers/{name}"
+        return name, place, _manifest_field(path, "version")
+    try:
+        names = os.listdir(flat_root)
+    except OSError:
+        names = []
+    for name in names:
+        path = os.path.join(flat_root, name)
+        if os.path.normcase(name) != os.path.normcase(PLUGIN_NAME) or {name, f"model-providers/{name}"} & disabled:
+            continue
+        try:
+            os.listdir(path)
+        except NotADirectoryError:
+            continue
+        except OSError:
+            return name, f"plugins/{name}", UNREADABLE_MANIFEST
+        if os.path.isfile(os.path.join(path, "__init__.py")) and _manifest_unreadable(path):
+            return name, f"plugins/{name}", UNREADABLE_MANIFEST
+    return None
+
+
+UNREADABLE_MANIFEST = "\0unreadable"
+
+
+def _manifest_unreadable(folder: str) -> bool:
+    for name in ("plugin.yaml", "plugin.yml"):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            try:
+                with open(path, "rb"):
+                    return False
+            except OSError:
+                return True
+    return False
+
+
+def _drop_own_copy(home: Any, kept: list[str]) -> None:
+    from pathlib import Path
+
+    target = Path(str(home)) / "plugins" / "model-providers" / PLUGIN_NAME
+    try:
+        if _is_link(Path(str(home))):
+            return
+        if not _own_copy_there(home):
+            return
+        real = os.path.normcase(os.path.realpath(target))
+        if any(real == os.path.normcase(os.path.realpath(path)) for path in kept):
+            return
+        for path in kept:
+            for name in os.listdir(path):
+                entry = os.path.normcase(os.path.realpath(os.path.join(path, name)))
+                if entry == real or entry.startswith(real + os.sep):
+                    return
+        shutil.rmtree(target)
+    except Exception as exc:
+        logger.warning("shinjuku-ai: could not remove this setup's earlier plugin copy: %s", type(exc).__name__)
+
+
+def _strict_read(homes: list) -> None:
+    for home in homes:
+        for folder in (os.path.join(str(home), "plugins"), os.path.join(str(home), "plugins", "model-providers")):
+            try:
+                names = os.listdir(folder)
+            except FileNotFoundError:
+                continue
+            for name in names:
+                path = os.path.join(folder, name)
+                if not os.path.isfile(os.path.join(path, "__init__.py")):
+                    continue
+                for manifest in ("plugin.yaml", "plugin.yml"):
+                    if os.path.exists(os.path.join(path, manifest)):
+                        with open(os.path.join(path, manifest), "rb"):
+                            pass
+
+
+def _own_copy_there(home: Any) -> bool:
+    from pathlib import Path
+
+    target = Path(str(home)) / "plugins" / "model-providers" / PLUGIN_NAME
+    try:
+        return (not _is_link(target) and target.is_dir()
+                and target.resolve() == Path(str(home)).resolve() / "plugins" / "model-providers" / PLUGIN_NAME
+                and (target / "__init__.py").is_file()
+                and not any(_is_link(target / name) for name in ("__init__.py", "plugin.yaml"))
+                and OWN_CLASS_LINE in (target / "__init__.py").read_text(encoding="utf-8-sig")
+                and _ours_or_half(target))
+    except (OSError, ValueError):
+        return False
+
+
+def _settle_copy(copy: tuple[str, str, str | None], where: str, update: str) -> bool:
+    name, place, version = copy
+    if version == UNREADABLE_MANIFEST:
+        _copy_lines.append(f"{where} has a folder {place} that can be the Shinjuku private AI plugin, but that folder or "
+                           "its file plugin.yaml cannot be read (its permissions), so this setup did not copy the plugin a "
+                           "second time. Make them readable, or delete that folder, then run this setup step again.")
+        return False
+    if _same_or_newer(version):
+        return True
+    which = f"version {version}" if version else "a version it does not name"
+    mine = _version_key(_manifest_field(os.path.dirname(os.path.abspath(__file__)), "version"))
+    if mine is not None and _version_key(version) is not None:
+        head = (f"{where} has an older Shinjuku private AI plugin ({which}, in {place}), and this setup left it as it is "
+                "(it was not copied a second time).")
+    else:
+        head = (f"{where} has another Shinjuku private AI plugin ({which}, in {place}) that this setup cannot compare "
+                "with its own version, so it left it as it is (it was not copied a second time).")
+    if place == f"plugins/{name}":
+        _copy_lines.append(f"{head} To update it, run: {update} {name}")
+    else:
+        _copy_lines.append(f"{head} To update it, delete that folder and run this setup step again.")
+    return False
 
 
 def _apply(choice: str, base_url: str, api_key: str, wallet_server: dict | None, pay_coin: str | None = None) -> None:
@@ -923,9 +1104,55 @@ def _make_profile(choice: str, base_url: str, api_key: str, wallet_server: dict 
             folder = profiles.create_profile(PROFILE, seed_model=False)
         except FileExistsError:
             return None, NOT_OURS_LINE
-    _install_self(folder)
     global _main_home_ok
-    _main_home_ok = _install_in_main_home()
+    _copy_lines.clear()
+    drops = []
+    copy = _other_copy(folder)
+    if copy is None:
+        _install_self(folder)
+    else:
+        if _settle_copy(copy, f"The Hermes profile {PROFILE}", f"hermes -p {PROFILE} plugins update"):
+            drops.append(folder)
+        elif _own_copy_there(folder):
+            try:
+                _install_self(folder)
+            except Exception as exc:
+                logger.warning("shinjuku-ai: could not refresh this setup's earlier plugin copy: %s", type(exc).__name__)
+                _copy_lines.append(f"This setup could not finish updating its own earlier plugin files in the Hermes "
+                                   f"profile {PROFILE} (in plugins/model-providers/{PLUGIN_NAME}). Run this setup step "
+                                   "again to finish it.")
+    try:
+        main_home = profiles.get_profile_dir("default")
+        copy = _other_copy(main_home)
+        if copy is None:
+            _main_home_ok = _install_in_main_home()
+        else:
+            _main_home_ok = copy[2] != UNREADABLE_MANIFEST
+            if _settle_copy(copy, "Your main Hermes profile", "hermes plugins update"):
+                drops.append(main_home)
+            elif _own_copy_there(main_home):
+                _install_in_main_home()
+    except Exception as exc:
+        logger.warning("shinjuku-ai: the main Hermes profile's plugin copy was not checked: %s", type(exc).__name__)
+        _main_home_ok = False
+    wanted = list(drops)
+    if drops:
+        try:
+            homes = [folder, profiles.get_profile_dir("default")]
+            _strict_read(homes)
+            kept = [os.path.realpath(path) for home in homes for _name, _nested, path in _plugin_copies(str(home), fresh=True)
+                    if not (_own_copy_there(home) and os.path.normcase(os.path.normpath(path)) == os.path.normcase(
+                        os.path.normpath(os.path.join(str(home), "plugins", "model-providers", PLUGIN_NAME))))]
+        except Exception:
+            drops = []
+    for home in drops:
+        _drop_own_copy(home, kept)
+    for home in wanted:
+        if os.path.lexists(os.path.join(str(home), "plugins", "model-providers", PLUGIN_NAME)):
+            where = f"The Hermes profile {PROFILE}" if home is folder else "Your main Hermes profile"
+            _copy_lines.append(f"{where} still has this setup's earlier plugin folder plugins/model-providers/{PLUGIN_NAME} "
+                               "beside the Shinjuku private AI plugin it uses; setup left it as it is (a link, other files "
+                               "in it, or a folder it could not read). Delete that folder so Hermes lists the plugin once.")
     with _profile_scope(folder):
         _apply(choice, base_url, api_key, wallet_server, pay_coin)
     return folder, None
@@ -953,12 +1180,12 @@ def _list_unread_body(exc: Exception) -> bool:
     return isinstance(error, dict) and error.get("code") == "inference_model_list_unread"
 
 
-def _profile_address(base_url: str, api_key: str) -> str:
+def _profile_address(base_url: str, api_key: str, *, setup: bool = False) -> str:
     plain = _plain_address(base_url)
     chat = _chat_address(plain)
     for wait in (5, SEND_LOOKUP_TIMEOUT_S + 2):
         try:
-            _local_get(chat, "/models", api_key, wait)
+            _local_get(chat, "/models", api_key, wait, setup=setup)
             return chat
         except urllib.error.HTTPError as exc:
             return chat if exc.code == 503 and _list_unread_body(exc) else plain
@@ -992,7 +1219,7 @@ def setup_from_wallet(request: Any) -> dict:
     if pay_coin is not None and pay_coin not in (COIN_SHINJUKU, COIN_USDC):
         return {"ok": False, "code": "bad_request", "say": "The wallet sent Hermes a coin to pay the private AI in that it does not know."}
     try:
-        offered = _read_catalog(base_url, api_key, 15, sync=False)
+        offered = _read_catalog(base_url, api_key, 15, sync=False, setup=True)
     except Exception:
         return {"ok": False, "code": "model_list_unread",
                 "say": "Hermes could not read the private model list from your wallet just now. Run the wallet's setup "
@@ -1009,7 +1236,7 @@ def setup_from_wallet(request: Any) -> dict:
             servers = load_config().get("mcp_servers")
             found = servers.get(WALLET_SERVER) if isinstance(servers, dict) else None
             wallet_server = found if isinstance(found, dict) else None
-        folder, refusal = _make_profile(model, _profile_address(base_url, api_key), api_key, wallet_server, pay_coin)
+        folder, refusal = _make_profile(model, _profile_address(base_url, api_key, setup=True), api_key, wallet_server, pay_coin)
     except Exception as exc:
         return {"ok": False, "code": "hermes_failed", "say": f"Hermes could not make the profile ({type(exc).__name__})."}
     if refusal:
@@ -1017,7 +1244,10 @@ def setup_from_wallet(request: Any) -> dict:
                "Rename or delete that profile in Hermes, then run the wallet's setup step for Hermes again.") \
             if refusal == NOT_OURS_LINE else refusal
         return {"ok": False, "code": "profile_not_ours", "say": say}
-    return {"ok": True, "profile": PROFILE, "folder": str(folder), **({} if _main_home_ok else {"say": MAIN_HOME_SKIPPED_LINE})}
+    lines = ([] if _main_home_ok else [MAIN_HOME_SKIPPED_LINE]) + list(_copy_lines)
+    if lines and _main_home_ok:
+        lines.insert(0, "The main Hermes profile also has the Shinjuku plugin files (no key and no setting).")
+    return {"ok": True, "profile": PROFILE, "folder": str(folder), **({"say": " ".join(lines)} if lines else {})}
 
 
 def _pick_model(offered: list[str], default: str) -> str:
@@ -1126,6 +1356,8 @@ def configure(config: dict, current_model: str | None, args: Any) -> None:
             return
         if not _main_home_ok:
             print(MAIN_HOME_SKIPPED_LINE)
+        for copy_line in _copy_lines:
+            print(copy_line)
     print(f"Hermes now uses {_plain_name(choice)} through your Shinjuku wallet. Each answer is paid from your private balance.")
     if pay_coin == COIN_SHINJUKU:
         print(_coin_paid_line(coin_row))
@@ -1170,6 +1402,8 @@ TURNS_KEEP = 512
 _turns: "OrderedDict[str, dict]" = OrderedDict()
 _turns_lock = threading.Lock()
 _keyed_caps: "OrderedDict[str, int]" = OrderedDict()
+OWN_PINS_KEEP = 16384
+_keyed_own: "OrderedDict[str, tuple[str, list]]" = OrderedDict()
 _pending: "weakref.WeakKeyDictionary[Any, dict]" = weakref.WeakKeyDictionary()
 NOTHING_PAID = re.compile(r"^nothing was paid\b", re.IGNORECASE)
 ANSWER_NOT_KEPT = re.compile(r"Asking again is a new question and pays again\.")
@@ -1179,6 +1413,237 @@ def _body_digest(body: dict) -> str:
     kept = {name: value for name, value in body.items() if name not in STREAM_FIELDS and name not in TURN_FIELDS}
     text = json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+OWN_WORDS_FILE = "hermes-own-words.json"
+OWN_WORDS_KEEP = 4096
+OWN_ANSWER_HEAD = "Shinjuku: "
+OWN_LEAD_HEAD = "Shinjuku wallet: "
+OWN_READ_MAX = 1 << 20
+OWN_STOP_NOTE = ("The previous request was stopped by the user. Do not continue or answer it; answer only the newest "
+                 "message.")
+_own_lock = threading.Lock()
+_own: dict = {"stamp": None, "keys": OrderedDict(), "fixed": None}
+
+
+def _own_key(kind: str, text: str) -> str:
+    return f"{kind}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:32]}"
+
+
+def _fixed_own() -> frozenset:
+    if _own["fixed"] is None:
+        _own["fixed"] = frozenset(_own_key("answer", OWN_ANSWER_HEAD + line) for line in (
+            NOT_RUNNING_LINE, SLOW_START_LINE, NOT_HERE_LINE, USER_STOP_LINE, SEND_LIST_UNREAD_LINE))
+    return _own["fixed"]
+
+
+OWN_LOCK_WAIT_S = 0.5
+
+
+@contextlib.contextmanager
+def _own_file_lock(path: str):
+    with open(path + ".lock", "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            def take() -> None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def give() -> None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            def take() -> None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def give() -> None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        until = time.monotonic() + OWN_LOCK_WAIT_S
+        while True:
+            try:
+                take()
+                break
+            except OSError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            give()
+
+
+def _own_load(path: str, force: bool = False) -> None:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return
+    stamp = (info.st_mtime_ns, info.st_size)
+    if stamp == _own["stamp"] and not force:
+        return
+    try:
+        with open(path, encoding="utf-8") as file:
+            keys = json.load(file).get("keys")
+    except Exception:
+        return
+    if isinstance(keys, list):
+        merged = OrderedDict((key, True) for key in keys if isinstance(key, str))
+        for key in _own["keys"]:
+            merged.setdefault(key, True)
+        _own["keys"] = merged
+    _own["stamp"] = stamp
+
+
+def _own_keys() -> set:
+    try:
+        path = os.path.join(_wallet_home(), OWN_WORDS_FILE)
+        info = os.stat(path)
+        with _own_lock:
+            stale = (info.st_mtime_ns, info.st_size) != _own["stamp"]
+        if stale:
+            with _own_file_lock(path):
+                with _own_lock:
+                    _own_load(path)
+    except Exception:
+        pass
+    with _own_lock:
+        return set(_fixed_own()) | set(_own["keys"])
+
+
+def _remember_own(kind: str, text: str) -> None:
+    try:
+        key = _own_key(kind, text)
+        if key in _fixed_own():
+            return
+        with _own_lock:
+            _own["keys"].pop(key, None)
+            _own["keys"][key] = True
+        path = os.path.join(_wallet_home(), OWN_WORDS_FILE)
+        with _own_file_lock(path):
+            with _own_lock:
+                _own_load(path, force=True)
+                _own["keys"].move_to_end(key)
+                while len(_own["keys"]) > OWN_WORDS_KEEP:
+                    _own["keys"].popitem(last=False)
+                keys = list(_own["keys"])
+            part = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
+            with open(part, "w", encoding="utf-8") as file:
+                json.dump({"keys": keys}, file)
+            os.replace(part, path)
+            info = os.stat(path)
+            with _own_lock:
+                _own["stamp"] = (info.st_mtime_ns, info.st_size)
+    except Exception as error:
+        logger.info("shinjuku: the AI answer's own words were not written to the wallet home: %s", type(error).__name__)
+
+
+def _remember_answer(raw: bytes, sse: bool) -> None:
+    try:
+        block, parts = None, []
+        if sse:
+            for line in raw.split(b"\n"):
+                line = line.rstrip(b"\r")
+                if not line.startswith(b"data:") or line[5:].strip() == b"[DONE]":
+                    continue
+                event = json.loads(line[5:].strip())
+                choices = event.get("choices") if isinstance(event, dict) else None
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                    delta = choices[0].get("delta")
+                    if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                        parts.append(delta["content"])
+                if isinstance(event, dict) and isinstance(event.get("shinjuku"), dict):
+                    block = event["shinjuku"]
+            content = "".join(parts)
+        else:
+            answer = json.loads(raw)
+            block = answer.get("shinjuku")
+            content = answer["choices"][0]["message"]["content"]
+        if not isinstance(block, dict) or not isinstance(content, str):
+            return
+        if block.get("refused") is True and content.startswith(OWN_ANSWER_HEAD):
+            _remember_own("answer", content)
+        notices = block.get("notices")
+        if isinstance(notices, list) and notices and all(isinstance(text, str) for text in notices):
+            lead = f"{OWN_LEAD_HEAD}{' '.join(notices)}\n\n"
+            if content.startswith(lead):
+                _remember_own("lead", lead)
+    except Exception:
+        return
+
+
+def _own_text(content: Any) -> str | None:
+    if isinstance(content, str):
+        return content
+    if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
+            and content[0].get("type") == "text" and isinstance(content[0].get("text"), str)):
+        return content[0]["text"]
+    return None
+
+
+def _own_ops(body: dict) -> list:
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return []
+    keys, ops = None, []
+    for index, item in enumerate(messages):
+        text = None
+        if isinstance(item, dict) and item.get("role") == "assistant" and not item.get("tool_calls"):
+            text = _own_text(item.get("content"))
+        if text is None or not text.startswith((OWN_ANSWER_HEAD, OWN_LEAD_HEAD)):
+            continue
+        if keys is None:
+            keys = _own_keys()
+        if text == OWN_ANSWER_HEAD + USER_STOP_LINE:
+            ops.append([index, -1])
+            continue
+        if _own_key("answer", text) in keys:
+            ops.append([index, 0])
+            continue
+        end = text.find("\n\n") if text.startswith(OWN_LEAD_HEAD) else -1
+        while end > 0:
+            if _own_key("lead", text[: end + 2]) in keys:
+                ops.append([index, 0] if end + 2 == len(text) else [index, end + 2])
+                break
+            end = text.find("\n\n", end + 1)
+    return ops
+
+
+def _with_own_ops(body: dict, ops: list) -> dict:
+    messages = body.get("messages")
+    if not ops or not isinstance(messages, list):
+        return body
+    messages = list(messages)
+    for index, cut in sorted(ops, reverse=True):
+        item = messages[index] if isinstance(index, int) and 0 <= index < len(messages) else None
+        text = _own_text(item.get("content")) if isinstance(item, dict) and item.get("role") == "assistant" \
+            and not item.get("tool_calls") else None
+        if text is None or not text.startswith((OWN_ANSWER_HEAD, OWN_LEAD_HEAD)) or not isinstance(cut, int) \
+                or not -1 <= cut < len(text) or (cut == -1 and text != OWN_ANSWER_HEAD + USER_STOP_LINE):
+            return body
+        if cut == -1:
+            messages[index] = {"role": "system", "content": OWN_STOP_NOTE}
+        elif cut == 0:
+            del messages[index]
+        else:
+            content = item["content"]
+            rest = text[cut:]
+            messages[index] = {**item, "content": rest if isinstance(content, str) else [{**content[0], "text": rest}]}
+    notes = sum(1 for _, cut in ops if cut == -1)
+    left, cut_leads = sum(1 for _, cut in ops if cut == 0), sum(1 for _, cut in ops if cut > 0)
+    logger.info("shinjuku: the history of this AI step goes without %d of our own answers and %d of our leads, "
+                "with %d stop notes", left, cut_leads, notes)
+    return {**body, "messages": messages}
+
+
+def _trim_keyed_own() -> None:
+    if len(_keyed_own) <= OWN_PINS_KEEP:
+        return
+    open_keys = {turn["key"] for turn in _turns.values() if not turn["done"] and turn["key"]}
+    for key in [key for key in _keyed_own if key not in open_keys][: len(_keyed_own) - OWN_PINS_KEEP]:
+        del _keyed_own[key]
 
 
 def _trim_turns() -> None:
@@ -1225,6 +1690,9 @@ def _key_request(request: Any) -> tuple[bytes | None, tuple[int, str, str] | Non
                     _keyed_caps.popitem(last=False)
             if winner != sent_cap:
                 cut = _cut_cap(keyed, winner)
+        with _turns_lock:
+            pin = _keyed_own.get(key)
+        cut = _with_own_ops(cut, pin[1] if pin and pin[0] == _body_digest(keyed) else [])
         if cut is keyed:
             return None, None
         return json.dumps(cut, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None
@@ -1257,13 +1725,22 @@ def _key_request(request: Any) -> tuple[bytes | None, tuple[int, str, str] | Non
                     "fields": {name: body[name] for name in TURN_FIELDS if name in body}}
         _turns[digest] = turn
         _trim_turns()
+    if "own" not in turn:
+        ops = _own_ops(body)
+        with _turns_lock:
+            turn.setdefault("own", ops)
     if turn["key"]:
         request.headers[KEY_HEADER] = turn["key"]
+        if turn["own"]:
+            with _turns_lock:
+                _keyed_own.setdefault(turn["key"], (digest, turn["own"]))
+                _trim_keyed_own()
     _pending[request] = turn
     kept = dict(body)
     for name in TURN_FIELDS:
         kept.pop(name, None)
     kept.update(turn["fields"])
+    kept = _with_own_ops(kept, turn["own"])
     if kept == sent:
         return None, None
     return json.dumps(kept, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None
@@ -1425,22 +1902,34 @@ SSE_END = re.compile(rb"\n\r?\ndata: \[DONE\]\r?\n\r?\n")
 
 class _AnswerRead(httpx.SyncByteStream):
 
-    def __init__(self, stream: Any, turn: dict, length: int | None, sse: bool) -> None:
+    def __init__(self, stream: Any, turn: dict | None, length: int | None, sse: bool) -> None:
         self._stream, self._turn, self._length, self._sse = stream, turn, length, sse
         self._read, self._tail = 0, b"\n\n"
+        self._words: bytearray | None = bytearray()
+
+    def _whole(self) -> None:
+        if self._turn is not None:
+            self._turn["done"] = True
+        if self._words is not None:
+            words, self._words = bytes(self._words), None
+            _remember_answer(words, self._sse)
 
     def __iter__(self):
         for chunk in self._stream:
             self._read += len(chunk)
+            if self._words is not None:
+                self._words += chunk
+                if len(self._words) > OWN_READ_MAX:
+                    self._words = None
             seen = self._tail + chunk
             tail = seen[-32:]
             start = tail.find(b"\n")
             self._tail = tail[start:] if start >= 0 else b""
             if (self._sse and SSE_END.search(seen)) or (self._length is not None and self._read >= self._length):
-                self._turn["done"] = True
+                self._whole()
             yield chunk
         if not self._sse:
-            self._turn["done"] = True
+            self._whole()
 
     def close(self) -> None:
         self._stream.close()
@@ -1448,6 +1937,17 @@ class _AnswerRead(httpx.SyncByteStream):
 
 def _watch_response(response: Any) -> None:
     turn = _pending.pop(response.request, None)
+    request = response.request
+    if (200 <= response.status_code < 300 and not response.headers.get(NOT_SENT_HEADER) and request.method == "POST"
+            and request.url.path.endswith(PAID_ROUTES) and _is_wallet_url(str(request.url))):
+        refused = bool(response.headers.get("x-shinjuku-refused"))
+        if refused and turn is not None:
+            turn["done"] = True
+        length = response.headers.get("content-length")
+        sse = "text/event-stream" in str(response.headers.get("content-type") or "").lower()
+        response.stream = _AnswerRead(response.stream, None if refused else turn,
+                                      int(length) if str(length or "").isdigit() else None, sse)
+        return
     if turn is None:
         return
     if response.headers.get(NOT_SENT_HEADER):
@@ -1547,7 +2047,8 @@ def _not_running(request: Any, line: str = NOT_RUNNING_LINE, code: str = NOT_RUN
             "created": int(time.time()), "model": model}
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     shinjuku = {"refused": True, "paid_atomic": "0", "http_status": 503, "error": error}
-    text = f"Shinjuku: {line}"
+    text = f"{OWN_ANSWER_HEAD}{line}"
+    _remember_own("answer", text)
     if body.get("stream") is not True:
         answer = {**head, "object": "chat.completion", "usage": usage, "shinjuku": shinjuku,
                   "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "logprobs": None,
@@ -2032,6 +2533,10 @@ def _manifest_field(folder: str, key: str) -> str | None:
 
 
 def _plugin_folders(home: str) -> list[tuple[str, str]]:
+    return [(name, nested) for name, nested, _path in _plugin_copies(home)]
+
+
+def _plugin_copies(home: str, fresh: bool = False) -> list[tuple[str, str, str]]:
     folders = (os.path.join(home, "plugins", "model-providers"), os.path.join(home, "plugins"))
     stamp = []
     for folder in folders:
@@ -2041,7 +2546,7 @@ def _plugin_folders(home: str) -> list[tuple[str, str]]:
             stamp.append(None)
     key = (home, tuple(stamp))
     with _holds_lock:
-        if key in _holds_cache:
+        if not fresh and key in _holds_cache:
             return _holds_cache[key]
     found = []
     for flat, folder in enumerate(folders):
@@ -2055,7 +2560,7 @@ def _plugin_folders(home: str) -> list[tuple[str, str]]:
                     or not os.path.isfile(os.path.join(path, "__init__.py"))):
                 continue
             if _manifest_field(path, "name") == PLUGIN_NAME and (not flat or _manifest_field(path, "kind") == "model-provider"):
-                found.append((name, f"model-providers/{name}"))
+                found.append((name, f"model-providers/{name}", path))
     if found:
         with _holds_lock:
             if len(_holds_cache) > 64:

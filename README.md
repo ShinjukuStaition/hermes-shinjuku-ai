@@ -12,7 +12,8 @@ answer privately, from your AI credit or your private balance, over Tor by defau
 - **Git.** The Hermes app needs Git to install a plugin. On Windows, download Git for Windows from
   https://git-scm.com/download/win, run it with its default choices, then close Hermes and open it again. On Linux,
   install Git from your system's packages.
-- **Node.js 24 LTS** (or 22.21 or newer), from https://nodejs.org/en/download. The wallet runs on Node.js.
+- **Node.js 22.21 or newer, or 24.** Below 22.23.4 or 24.22.1 the wallet works but asks you to update, because those
+  versions have known security faults. Download it from https://nodejs.org/en/download. The wallet runs on Node.js.
 - **The Shinjuku wallet.** Tor is on by default, and then Shinjuku's server does not see your IP address. If you
   answer no to "Use Tor?", the private AI still works, but Shinjuku's server sees your IP address (it keeps no log of
   it), and the first answer says so.
@@ -166,8 +167,8 @@ more than one profile, not a setting of this plugin.
 - "The private AI of your Shinjuku wallet is not running on this computer and did not start" (in the chat): you
   stopped it (`shinjuku infer stop`), or a start after a restart did not work. Nothing was sent or paid. Run
   `shinjuku infer start` (`shinjuku.cmd infer start` on Windows), then send your message again.
-- An answer goes on and on, with paid steps you did not ask for: press "Stop AI steps" in the Shinjuku panel of the
-  Hermes app (it shows while an answer of the private AI runs, and for two minutes after its last paid step). The step running at that moment
+- An answer goes on and on, with paid steps you did not ask for: press "Stop AI steps" in the Shinjuku tab beside the
+  Files tab of the Hermes app (in its default view, the right sidebar: Ctrl+J, Cmd+J on a Mac; it shows while an answer of the private AI runs, and for two minutes after its last paid step). The step running at that moment
   still finishes and is paid (its price shows in the panel); every later step is not sent and not paid, and the chat shows
   "Shinjuku: Stopped. No new AI step is paid." Type a new message to go on (in Hermes's terminal chat, or in another profile: type
   /shinjuku-ask with nothing after it first; it asks nothing and pays nothing). In this profile Hermes also starts no paid step by itself after a
