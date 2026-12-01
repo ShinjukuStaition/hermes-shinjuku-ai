@@ -167,8 +167,13 @@ more than one profile, not a setting of this plugin.
 - "The private AI of your Shinjuku wallet is not running on this computer and did not start" (in the chat): you
   stopped it (`shinjuku infer stop`), or a start after a restart did not work. Nothing was sent or paid. Run
   `shinjuku infer start` (`shinjuku.cmd infer start` on Windows), then send your message again.
-- An answer goes on and on, with paid steps you did not ask for: press "Stop AI steps" in the Shinjuku tab beside the
-  Files tab of the Hermes app (in its default view, the right sidebar: Ctrl+J, Cmd+J on a Mac; it shows while an answer of the private AI runs, and for two minutes after its last paid step). The step running at that moment
+- An answer goes on and on, with paid steps you did not ask for: press "Stop AI steps" in the Shinjuku panel of the
+  Hermes app. To find it:
+  1. Open Hermes's right sidebar: click the right sidebar button at the top right (or press Ctrl+J, Cmd+J on a Mac, in
+     Hermes's default view).
+  2. If the sidebar shows a FILES tab in front (it does after your first message), click the SHINJUKU tab next to it.
+  3. Press "Stop AI steps". The button shows while an answer of the private AI runs, and for two minutes after its last
+     paid step. The step running at that moment
   still finishes and is paid (its price shows in the panel); every later step is not sent and not paid, and the chat shows
   "Shinjuku: Stopped. No new AI step is paid." Type a new message to go on (in Hermes's terminal chat, or in another profile: type
   /shinjuku-ask with nothing after it first; it asks nothing and pays nothing). In this profile Hermes also starts no paid step by itself after a
