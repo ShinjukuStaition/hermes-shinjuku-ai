@@ -4,7 +4,7 @@
 
 Adds the model provider `shinjuku` to [Hermes Agent](https://github.com/NousResearch/hermes-agent). It registers the provider and adds its own step to `hermes model`. It starts no program, and it changes settings only in that step.
 
-Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and shows one line that says so. On 3 December 2026 the Hermes app from the Microsoft Store was 0.23.5 on our test PC, with no update offered, so this plugin does not install there yet.
+Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and shows one line that says so. On 3 December 2026 the Hermes app from the Microsoft Store was still 0.23.5 on the Windows computer we tested, with no update offered, so this plugin does not install there yet.
 
 ## Install
 
@@ -13,6 +13,8 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
    ```bash
    npx -y shinjuku setup
    ```
+
+   When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. If setup's last lines offer "Private AI in Hermes", do not run the command shown there. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
 
    If setup asks whether to install the `shinjuku` command, press Enter. Then open a new terminal, which knows `shinjuku`. The wallet is a separate, closed-source program. It is not part of this plugin, and this plugin never installs, updates or starts it. Full guide: github.com/ShinjukuStaition/shinjuku-shield
 2. Type `shinjuku` in a terminal, press `a` (add funds), and send USDC on Solana to the address it shows.
@@ -56,7 +58,7 @@ After you restart the computer, start the address again: type `shinjuku`, press 
 - An answer in words that is cut off at the limit is different: Hermes asks the model to go on, up to three times, and each part is a new paid request.
 - `/retry` within 10 minutes, while Hermes stays open, sends the same request, so the wallet gives the same answer again and pays nothing. For a new answer, change your words. After a restart of Hermes, a retry can be a new paid request.
 - Tells Hermes that a chat fits 65,536 tokens, so Hermes shortens a long chat early (by default at about half of that). The wallet takes requests of at most 1 MB, and the price follows the size.
-- Sends the reasoning effort you chose when the model offers it, else the nearest lower one, else the lowest one it offers. With reasoning off it sends `none` when the model offers that, and otherwise no effort.
+- Sends the reasoning effort you chose when the model offers it, else the nearest lower one, else the lowest one it offers. With reasoning off it sends `none` when the model offers that, and otherwise no effort. If no model list has been read when you first use a model, no effort is sent to that model until it has not been used for 30 minutes, or Hermes starts again.
 
 Costs: a longer chat costs more, because Hermes sends the chat so far with every request. The first message of a chat also sends one request for the chat's title. The wallet pays in one of two ways:
 
@@ -89,7 +91,7 @@ What a leaked key can do: the wallet's address accepts requests only from this c
 
 ## Privacy and network access
 
-- The plugin reads the wallet's model list with your key when Hermes lists models, and before a request when the list in memory is more than one minute old. That read waits at most 2 seconds and uses no proxy. The list is kept in memory only.
+- The plugin reads the wallet's model list with your key when Hermes lists models, and before a request to a model that was not used in the last 30 minutes, if the list was not read in the last minute. The read before a request waits at most 2 seconds. When Hermes lists models, the read waits at most 8 seconds. No read uses a proxy. The list is kept in memory only.
 - Each chat and model-list request carries the header `X-Shinjuku-Models: shinjuku-ai`. It is a model filter: the wallet then lists its private models only and refuses any other model before payment.
 - No transaction on the blockchain names your wallet as the payer. Shinjuku's server pays Lyber.
 - Hermes's helper tasks (titles, summaries) use this model too when their provider is `auto`, the default. A helper or fallback provider that you set yourself gets its own data.
