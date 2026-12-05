@@ -244,8 +244,7 @@ class ShinjukuProfile(ProviderProfile):
         return _read_models(_wallet_url(base_url) or DEFAULT_BASE_URL, api_key or _secret("SHINJUKU_API_KEY"), timeout) or None
 
     def get_max_tokens(self, model: str | None) -> int | None:
-        # Hermes uses this only when the request names no limit of its own (agent/transports/chat_completions.py
-        # _apply_max_tokens, Hermes 0.23.6), so a lower limit that Hermes asks for is never raised.
+        # The chat request's one limit: 4096 (or the model's own, when lower) and the user's model.max_tokens, when lower.
         row = _row(model)
         most = min(MAX_TOKENS, row["max_output"]) if row and row["max_output"] else MAX_TOKENS
         return min(most, _user_limit() or most)
@@ -268,9 +267,14 @@ class ShinjukuProfile(ProviderProfile):
         word = None
         if row and row["efforts"]:
             word = _effort(row["efforts"], str(config.get("effort") or "").strip().lower(), config.get("enabled") is False)
-        # No max_tokens here: Hermes applies this dict after its own limit (auxiliary_client.py line 6517), so a
-        # max_tokens here replaced a lower one, for example the 512 of a chat title (developer check, 2026-12-05).
-        return {}, ({"reasoning_effort": word} if word else {})
+        extras = {"reasoning_effort": word} if word else {}
+        # The chat request (agent/transports/chat_completions.py, Hermes 0.23.6) passes session_id: there one limit
+        # holds, so a cut tool call that Hermes asks again with a longer limit is the same request, paid once. A helper
+        # request (agent/auxiliary_client.py, chat titles) passes no session_id and keeps Hermes's own limit: a
+        # max_tokens here would replace the 512 of a title (developer check, 2026-12-05).
+        if "session_id" in context:
+            extras["max_tokens"] = self.get_max_tokens(model) or MAX_TOKENS
+        return {}, extras
 
     def missing_credentials_hint(self) -> str | None:
         return f"To get the key of your wallet's private AI address, {START_STEP}; then run hermes auth add shinjuku."
