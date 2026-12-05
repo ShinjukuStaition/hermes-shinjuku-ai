@@ -104,7 +104,7 @@ Costs: a longer chat costs more, because Hermes sends the chat so far with every
 - **From your AI credit (beta), when it can.** The credit is USDC that Shinjuku holds for you. When it runs short, the wallet moves USDC from your balance into it: the larger of 0.02 USDC and 2 times the most the question can cost, usually at most half of your balance. Then each answer takes only what it used. To take the rest back, type `shinjuku ai refund`.
 - **From your balance, when the credit cannot pay.** That price follows the size of the request and the answer limit, not the length of the answer.
 
-One real example, paid from the balance (2 December 2026, deepseek-v4-1-flash-private, 19 tools): a two-word answer cost 0.005951 USDC and its title 0.003336 USDC, 0.009287 USDC together. A lower `model.max_tokens` lowers the price. To set your own spending limits, type `shinjuku` and press `l`.
+One real example, paid from the balance (5 December 2026, deepseek-v4-1-flash-private, 19 tools): a one-word answer cost 0.005951 USDC and its chat title 0.000499 USDC, 0.00645 USDC together. With the free title, the title costs nothing. A lower `model.max_tokens` lowers the price of each request paid from the balance (see above). To set your own spending limits, type `shinjuku` and press `l`.
 
 A request can have at most 32 tools. Hermes's tool search (on by default) keeps it below that. If you turn tool search off and have more tools, the wallet refuses the request and pays nothing.
 
