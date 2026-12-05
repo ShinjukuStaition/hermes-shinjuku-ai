@@ -57,9 +57,10 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
    ```
 
    Pick "Private models, paid in USDC by your own Shinjuku wallet on this computer", then a model. The list shows each
-   model's name and no price. What the first question of a new chat cost in Hermes on 5 December 2026 (Hermes's 19 tools
-   on, paid from the balance; the DeepSeek price was measured, the others are worked out from Shinjuku's rates at
-   13:10 UTC that day):
+   model's name and no price. The prices below are about what a short first question in a new Hermes chat cost on
+   5 December 2026, paid from the balance: the DeepSeek price was measured, the others are worked out from Shinjuku's
+   rates that day. A question in Hermes costs more than the same question in the wallet's own chat, because Hermes
+   sends its list of tools and its instructions with each question.
 
    | Model | About one question |
    |---|---|
@@ -70,15 +71,14 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
    | kimi-k31-pro-private (Kimi K31 Pro) | 0.086 USDC |
 
    Prices change. Each tool step is one more paid request, and a longer chat costs more. `shinjuku payments` shows what
-   you really paid.
+   you paid.
 
    Then the plugin asks two questions. "Turn off Hermes's web search and other outside tools in this profile?": press
    Enter for no. "Use a free chat title made from your first words, instead of a paid one?": press Enter for yes.
    Then Hermes asks "Select reasoning effort": press Enter. This sets how much the model thinks before it answers: more
-   thinking can give a better answer, but it takes longer. Paid from your balance, the price stays the same; an answer
-   paid from your AI credit pays only for what it used, so more thinking can cost more. Each model takes only some
-   levels, and the plugin sends the nearest one it takes (with Hermes's "medium": low for DeepSeek and Kimi, high for
-   Ergo, HY4 and Ling).
+   thinking can give a better answer, but it takes longer. The price of an answer paid from your balance stays the
+   same. Each model takes only some levels, and the plugin sends the nearest one it takes (with Hermes's "medium": low
+   for DeepSeek and Kimi, high for Ergo, HY4 and Ling).
 
 ## Get your key
 
