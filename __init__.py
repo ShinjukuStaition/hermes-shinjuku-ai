@@ -320,6 +320,16 @@ def _ask_about_outside_tools() -> None:
     print(f"Written to config.yaml, agent.disabled_toolsets: {', '.join(new)}. To undo it, take these names out there.")
 
 
+def _on(value: Any) -> bool:
+    """How Hermes reads a yes/no setting that is on unless set (utils.is_truthy_value with default True, Hermes 0.23.6).
+    A copy, because catalog rule 9 allows no import of Hermes's private modules."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
 def _ask_about_title_payment() -> None:
     """One question, default yes, asked only while Hermes pays the model for chat titles.
 
@@ -328,7 +338,6 @@ def _ask_about_title_payment() -> None:
     first words and makes no model call. Only a yes writes it, once, and says what it wrote."""
     from hermes_cli.config import load_config, read_raw_config, save_config
     from hermes_cli.setup import prompt_yes_no
-    from utils import is_truthy_value
 
     aux = read_raw_config().get("auxiliary")
     title = aux.get("title_generation") if isinstance(aux, dict) else None
@@ -336,8 +345,7 @@ def _ask_about_title_payment() -> None:
         print("auxiliary.title_generation in config.yaml is not a block of settings, so it was left as it is.")
         return
     title = title or {}
-    if not is_truthy_value(title.get("enabled"), default=True) or not is_truthy_value(
-            title.get("model_upgrade_enabled"), default=True):
+    if not _on(title.get("enabled")) or not _on(title.get("model_upgrade_enabled")):
         return
     if not prompt_yes_no("Use the free chat title from your first words instead of a paid one?", default=True,
                          description="Hermes can pay the model for a short title for each new chat (a second, smaller "
