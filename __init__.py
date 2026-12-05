@@ -356,8 +356,8 @@ def _ask_about_title_payment() -> None:
             str(title.get(key) or "").strip() for key in ("model", "base_url")):
         return
     if not prompt_yes_no("Use the free chat title from your first words instead of a paid one?", default=True,
-                         description="Hermes can pay the model for a short title for each new chat (a second, smaller "
-                                     "payment)."):
+                         description="Hermes can pay the model for a short title for each new chat (one more payment for "
+                                     "each new chat)."):
         print("Chat titles stay as they are: each new chat pays the model once for its title.")
         return
     config = load_config()
