@@ -315,8 +315,40 @@ def _ask_about_outside_tools() -> None:
     print(f"Written to config.yaml, agent.disabled_toolsets: {', '.join(new)}. To undo it, take these names out there.")
 
 
+def _ask_about_title_payment() -> None:
+    """One question, default yes, asked only while Hermes pays the model for chat titles.
+
+    Hermes's auxiliary.title_generation (provider "auto") asks the main model, so each new chat makes one more paid
+    request (agent/title_generator.py, Hermes 0.23.6). model_upgrade_enabled: false keeps Hermes's own title from the
+    first words and makes no model call. Only a yes writes it, once, and says what it wrote."""
+    from hermes_cli.config import load_config, read_raw_config, save_config
+    from hermes_cli.setup import prompt_yes_no
+    from utils import is_truthy_value
+
+    aux = read_raw_config().get("auxiliary")
+    title = aux.get("title_generation") if isinstance(aux, dict) else None
+    if (aux is not None and not isinstance(aux, dict)) or (title is not None and not isinstance(title, dict)):
+        print("auxiliary.title_generation in config.yaml is not a block of settings, so it was left as it is.")
+        return
+    title = title or {}
+    if not is_truthy_value(title.get("enabled"), default=True) or not is_truthy_value(
+            title.get("model_upgrade_enabled"), default=True):
+        return
+    if not prompt_yes_no("Use the free chat title from your first words instead of a paid one?", default=True,
+                         description="Hermes can pay the model for a short title for each new chat (a second, smaller "
+                                     "payment)."):
+        print("Chat titles stay as they are: each new chat pays the model once for its title.")
+        return
+    config = load_config()
+    aux_config = config.setdefault("auxiliary", {})
+    aux_config.setdefault("title_generation", {})["model_upgrade_enabled"] = False
+    save_config(config)
+    print("Written to config.yaml, auxiliary.title_generation.model_upgrade_enabled: false. Hermes now names each chat "
+          "from your first words. To undo it, set it to true.")
+
+
 def _model_setup(config: Any, current_model: str, args: Any) -> None:
-    """The plugin's own ``hermes model`` step: the key, the model, then the one optional question."""
+    """The plugin's own ``hermes model`` step: the key, the model, then the two optional questions."""
     from agent.credential_pool import load_pool
     from hermes_cli.auth_model_picker import prompt_model_selection
     from hermes_cli.config import save_env_value_secure
@@ -368,6 +400,7 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     persist_model_selection(model, "shinjuku", base_url=DEFAULT_BASE_URL, api_mode="chat_completions")
     print(f"Default model set to: {model} (via Shinjuku private AI)")
     _ask_about_outside_tools()
+    _ask_about_title_payment()
 
 
 shinjuku = ShinjukuProfile(

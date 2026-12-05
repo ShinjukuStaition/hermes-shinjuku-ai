@@ -64,7 +64,7 @@ Type `shinjuku` in a terminal and press `i`. When it says that no private AI add
 
 With a proxy variable set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`), the plugin refuses, and Hermes can show only 'Something went wrong'. Set `NO_PROXY=127.0.0.1`, then start Hermes again.
 
-After step 5, type `hermes` in a terminal and ask your question. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku payments` in a terminal: it lists each payment and what it cost (the `shinjuku` home screen shows only the newest one). Hermes also asks the model for a short title for each new chat; that is a second, smaller payment. To stop it, set `model_upgrade_enabled: false` under `auxiliary:` → `title_generation:` in `~/.hermes/config.yaml`; Hermes then names the chat from your first words, with no model call.
+After step 5, type `hermes` in a terminal and ask your question. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku payments` in a terminal: it lists each payment and what it cost (the `shinjuku` home screen shows only the newest one). Hermes can also ask the model for a short title for each new chat; that is a second, smaller payment. `hermes model` asks whether to use a free title from your first words instead (yes by default). A yes writes `model_upgrade_enabled: false` under `auxiliary:` → `title_generation:` in `~/.hermes/config.yaml`; Hermes then names each chat with no model call.
 
 ```bash
 hermes
@@ -84,7 +84,7 @@ model:
   default: deepseek-v4-1-flash-private
 ```
 
-The model names change over time, so the one above can go away. In a chat, `/model` shows the ones that are ready now: pick one there. In `hermes model`, the plugin's own step asks for the key when none is saved or the wallet refuses the saved one, and saves it after the wallet accepts it. It saves the model, the provider, the wallet's address and the chat mode, and Hermes signs out the login of another provider that was active. Then it asks one question: "Turn off Hermes's web search and other outside tools in this profile?" The answer is no unless you choose yes. Only a yes writes `agent.disabled_toolsets` in `config.yaml`, once, and the step says what it wrote. The terminal and the Python tool stay on.
+The model names change over time, so the one above can go away. In a chat, `/model` shows the ones that are ready now: pick one there. In `hermes model`, the plugin's own step asks for the key when none is saved or the wallet refuses the saved one, and saves it after the wallet accepts it. It saves the model, the provider, the wallet's address and the chat mode, and Hermes signs out the login of another provider that was active. Then it asks up to two questions. First: "Turn off Hermes's web search and other outside tools in this profile?" The answer is no unless you choose yes. Only a yes writes `agent.disabled_toolsets` in `config.yaml`, once, and the step says what it wrote. The terminal and the Python tool stay on. Second, while Hermes pays the model for chat titles: "Use the free chat title from your first words instead of a paid one?" The answer is yes unless you choose no. Only a yes writes `auxiliary.title_generation.model_upgrade_enabled: false`, once, and the step says what it wrote.
 
 After you restart the computer, start the address again: type `shinjuku`, press `i`, answer `y`. The key stays the same. While the address is off, Hermes shows a line that tells you this, tries again by itself, and pays nothing.
 
@@ -97,7 +97,7 @@ After you restart the computer, start the address again: type `shinjuku`, press 
 - Tells Hermes that a chat fits 65,536 tokens, so Hermes shortens a long chat early (by default at about half of that). The wallet takes requests of at most 1 MB, and the price follows the size.
 - Sends the reasoning effort you chose when the model offers it, else the nearest lower one, else the lowest one it offers. With reasoning off it sends `none` when the model offers that, and otherwise no effort. If no model list has been read when you first use a model, no effort is sent to that model until it has not been used for 30 minutes, or Hermes starts again.
 
-Costs: a longer chat costs more, because Hermes sends the chat so far with every request. The first message of a chat also sends one request for the chat's title. The wallet pays in one of two ways:
+Costs: a longer chat costs more, because Hermes sends the chat so far with every request. Unless you chose the free title in `hermes model`, the first message of a chat also sends one request for the chat's title. The wallet pays in one of two ways:
 
 - **From your AI credit (beta), when it can.** The credit is USDC that Shinjuku holds for you. When it runs short, the wallet moves USDC from your balance into it: the larger of 0.02 USDC and 2 times the most the question can cost, usually at most half of your balance. Then each answer takes only what it used. To take the rest back, type `shinjuku ai refund`.
 - **From your balance, when the credit cannot pay.** That price follows the size of the request and the answer limit, not the length of the answer.
@@ -141,4 +141,4 @@ What a leaked key can do: the wallet's address accepts requests only from this c
 hermes plugins remove shinjuku-ai
 ```
 
-This leaves the wallet, your USDC and the key in Hermes's `.env` file. What `hermes model` wrote in `config.yaml` stays too: pick another model with `hermes model`, and take the tools you want back out of `agent.disabled_toolsets`. To stop the wallet's address, type `shinjuku`, press `i`, and answer `y` when it asks to stop it.
+This leaves the wallet, your USDC and the key in Hermes's `.env` file. What `hermes model` wrote in `config.yaml` stays too: pick another model with `hermes model`, take the tools you want back out of `agent.disabled_toolsets`, and set `auxiliary.title_generation.model_upgrade_enabled` back to `true` for model titles. To stop the wallet's address, type `shinjuku`, press `i`, and answer `y` when it asks to stop it.
