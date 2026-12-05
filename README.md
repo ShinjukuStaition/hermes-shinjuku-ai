@@ -64,7 +64,7 @@ Type `shinjuku` in a terminal and press `i`. When it says that no private AI add
 
 With a proxy variable set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`), the plugin refuses, and Hermes can show only 'Something went wrong'. Set `NO_PROXY=127.0.0.1`, then start Hermes again.
 
-After step 5, type `hermes` in a terminal and ask your question. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku` in a terminal: the home screen lists your last payments and what each one cost.
+After step 5, type `hermes` in a terminal and ask your question. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku payments` in a terminal: it lists each payment and what it cost (the `shinjuku` home screen shows only the newest one). Hermes also asks the model for a short title for each new chat; that is a second, smaller payment. To stop it, set `model_upgrade_enabled: false` under `auxiliary:` → `title_generation:` in `~/.hermes/config.yaml`; Hermes then names the chat from your first words, with no model call.
 
 ```bash
 hermes
