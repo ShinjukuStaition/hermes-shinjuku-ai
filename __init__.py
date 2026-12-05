@@ -14,6 +14,8 @@ import logging
 import os
 import re
 import secrets
+import shutil
+import textwrap
 import threading
 import time
 import urllib.error
@@ -583,6 +585,24 @@ OUTSIDE_WORDS = {"web": "web search and page reads", "browser": "browser automat
                  "video_gen": "video generation", "tts": "text-to-speech", "connections": "connected apps"}
 
 
+
+def _say(text: str = "") -> None:
+    """Prints a plugin line wrapped at word ends to the window width (fallback 80 columns, never over 100).
+
+    Hermes prints a plugin's text as it is, so one long line broke inside words in a 120-column window ("vid|eo",
+    "netwo|rk": a live run on 2026-12-05)."""
+    print(_wrapped(text))
+
+
+def _wrapped(text: str, columns: int | None = None) -> str:
+    """The text with each of its lines broken at word ends to fit the window (fallback 80 columns, never over 100)."""
+    if columns is None:
+        columns = shutil.get_terminal_size((80, 24)).columns
+    width = max(20, min(columns - 1, 100))
+    nl = chr(10)
+    return nl.join(textwrap.fill(line, width=width, break_long_words=False, break_on_hyphens=False) if line.strip() else line
+                   for line in str(text).split(nl))
+
 def _ask_about_outside_tools() -> None:
     """One question, default no. Only a yes writes config.yaml, once, and says what it wrote."""
     from hermes_cli.config import load_config, read_raw_config, save_config
@@ -591,23 +611,23 @@ def _ask_about_outside_tools() -> None:
     agent = read_raw_config().get("agent")
     kept = agent.get("disabled_toolsets") if isinstance(agent, dict) else None
     if kept is not None and not isinstance(kept, list):
-        print("agent.disabled_toolsets in config.yaml is not a list, so it was left as it is.")
+        _say("agent.disabled_toolsets in config.yaml is not a list, so it was left as it is.")
         return
     off = [str(name) for name in kept or []]
     new = [name for name in OUTSIDE_TOOLSETS if name not in off]
     if not new:
         return
-    print("\nThese tools can send your words or links to other companies, outside the private AI: " + ", ".join(OUTSIDE_WORDS.get(name, name) for name in new)
+    _say("\nThese tools can send your words or links to other companies, outside the private AI: " + ", ".join(OUTSIDE_WORDS.get(name, name) for name in new)
           + ". The terminal and the Python tool stay on, and what they send over the network is not private.")
     # The menu shows one line, so its words are short.
     if not prompt_yes_no("Turn off Hermes's web search and other outside tools in this profile?", default=False,
                          description="They send your words or links to other companies. The terminal and Python tools stay on."):
-        print("No tools were turned off.")
+        _say("No tools were turned off.")
         return
     config = load_config()
     config.setdefault("agent", {})["disabled_toolsets"] = off + new
     save_config(config)
-    print(f"Written to config.yaml, agent.disabled_toolsets: {', '.join(new)}. To undo it, take these names out there.")
+    _say(f"Written to config.yaml, agent.disabled_toolsets: {', '.join(new)}. To undo it, take these names out there.")
 
 
 def _on(value: Any) -> bool:
@@ -635,7 +655,7 @@ def _ask_about_title_payment() -> None:
     aux = read_raw_config().get("auxiliary")
     title = aux.get("title_generation") if isinstance(aux, dict) else None
     if (aux is not None and not isinstance(aux, dict)) or (title is not None and not isinstance(title, dict)):
-        print("Your Hermes settings file has chat title settings that this step cannot read, so they were left as they are.")
+        _say("Your Hermes settings file has chat title settings that this step cannot read, so they were left as they are.")
         return
     title = title or {}
     if not _on(title.get("enabled", True)):
@@ -647,19 +667,19 @@ def _ask_about_title_payment() -> None:
     if _on(title.get("model_upgrade_enabled", True)):
         if not prompt_yes_no("Use a free chat title made from your first words, instead of a paid one?", default=True,
                              description="Otherwise Hermes pays the model once for a short title for each new chat."):
-            print(f"Chat titles stay paid: each new chat pays the model once for its title. {again}")
+            _say(f"Chat titles stay paid: each new chat pays the model once for its title. {again}")
             return
         paid, said = False, f"Saved: Hermes now names each chat from your first words, with no payment. {again}"
     else:
         if prompt_yes_no("Keep the free chat titles made from your first words?", default=True,
                          description="If you answer no, Hermes pays the model once for a short title for each new chat."):
-            print(f"Chat titles stay free. {again}")
+            _say(f"Chat titles stay free. {again}")
             return
         paid, said = True, f"Saved: Hermes now pays the model once for a short title for each new chat. {again}"
     config = load_config()
     config.setdefault("auxiliary", {}).setdefault("title_generation", {})["model_upgrade_enabled"] = paid
     save_config(config)
-    print(said)
+    _say(said)
 
 
 def _model_setup(config: Any, current_model: str, args: Any) -> None:
@@ -672,36 +692,36 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
 
     if _proxy_in_the_way():
         note_setup_failure("auth")
-        print(PROXY_WORDS)
+        _say(PROXY_WORDS)
         return
     entry = load_pool("shinjuku").select()
     key = _secret("SHINJUKU_API_KEY") or (getattr(entry, "runtime_api_key", "") if entry else "")
     typed, models = False, None
     for _ in range(KEY_TRIES):
         if not key:
-            print(f"To see the key of your wallet's private AI address, {START_STEP}.")
+            _say(f"To see the key of your wallet's private AI address, {START_STEP}.")
             key = prompt("SHINJUKU_API_KEY", password=True)
             if not key:
                 note_setup_failure("auth")
-                print("No key was given, so nothing was changed.")
+                _say("No key was given, so nothing was changed.")
                 return
             typed = True
         models = shinjuku.fetch_models(api_key=key)
         if models or not _key_refused:
             break
-        print("Your Shinjuku wallet did not accept this key.")
+        _say("Your Shinjuku wallet did not accept this key.")
         key = ""
     if not key:
         note_setup_failure("auth")
-        print("Nothing was changed.")
+        _say("Nothing was changed.")
         return
     if not models:
         note_setup_failure("no_models")
         if _address_down:
-            print(f"Your Shinjuku wallet gave no model list, so nothing was changed. To start its private AI address, {START_STEP}; "
+            _say(f"Your Shinjuku wallet gave no model list, so nothing was changed. To start its private AI address, {START_STEP}; "
                   "then run hermes model again.")
         else:
-            print("Your Shinjuku wallet gave no model list just now, so nothing was changed. Wait a minute, then run hermes "
+            _say("Your Shinjuku wallet gave no model list just now, so nothing was changed. Wait a minute, then run hermes "
                   "model again. If it fails again, type shinjuku in a terminal and press i: if it asks to start the private AI "
                   "address, answer y; if it asks to stop it, press Enter to keep it running.")
         return
@@ -709,13 +729,13 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     notes = {m: row["name"] for m in models if (row := _row(m)) and row.get("name") and row["name"] != m}
     model = prompt_model_selection(models, current_model=current_model, notes=notes or None)
     if not model:
-        print("Nothing was changed.")
+        _say("Nothing was changed.")
         return
     if typed:
         save_env_value_secure("SHINJUKU_API_KEY", key)
     # The wallet speaks chat completions only: a mode that another provider left here would break the chat.
     persist_model_selection(model, "shinjuku", base_url=DEFAULT_BASE_URL, api_mode="chat_completions")
-    print(f"Default model set to: {model} (via Shinjuku private AI)")
+    _say(f"Default model set to: {model} (via Shinjuku private AI)")
     _ask_about_outside_tools()
     _ask_about_title_payment()
 

@@ -2,7 +2,7 @@
 
 ![Shinjuku: private AI models in Hermes](docs/hermes-ai-card.png)
 
-Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this computer: no account and no card. One question on DeepSeek cost 0.006 USDC in our test; the price of each model is in step 5. For Linux and Hermes Agent 0.23.6 or newer.
+Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this computer: no account and no card. A first question in a new chat on DeepSeek cost 0.006 USDC in our tests with the free chat title (`hermes model` offers it, yes by default), and 0.0065 USDC with a paid title (0.0005 more, 5 December 2026); the price of each model is in step 5. For Linux and Hermes Agent 0.23.6 or newer.
 
 ![hermes model shows the private models by name](docs/screenshots/2-model-list.png)
 
@@ -68,7 +68,7 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
    rates that day. A question in Hermes costs more than the same question in the wallet's own chat, because Hermes
    sends its list of tools and its instructions with each question.
 
-   | Model | About one question |
+   | Model | About one question (free chat title) |
    |---|---|
    | deepseek-v4-1-flash-private (DeepSeek V4.1 Flash) | 0.006 USDC |
    | ling-3-1-flash-private (Ling 3.1 Flash) | 0.015 USDC |
@@ -94,7 +94,7 @@ Type `shinjuku` in a terminal and press `i`. When it says that no private AI add
 
 With a proxy variable set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`), the plugin refuses, and Hermes can show only 'Something went wrong'. Set `NO_PROXY=127.0.0.1`, then start Hermes again.
 
-After step 5, type `hermes` in a terminal and ask your question. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku payments` in a terminal: it lists each payment and what it cost (the `shinjuku` home screen shows only the newest one). With Hermes's default settings, each new chat also makes a paid request for the chat's title, and Hermes can try again on the next two messages if no good title comes back. `hermes model` asks whether to use a free title from your first words instead (yes by default). A yes writes `model_upgrade_enabled: false` under `auxiliary:` → `title_generation:` in `~/.hermes/config.yaml`; Hermes then names each chat with no model call and no payment. To pay for titles again, run `hermes model` again and answer no to "Keep the free chat titles made from your first words?". The free title is also faster: Hermes sends a paid title request at the same time as your first question of a chat, and in our tests the answer then came several seconds later. `/retry` usually gives you a new answer, and that new answer is paid (see "What it does" for when it does not).
+After step 5, type `hermes` in a terminal and ask your question. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku payments` in a terminal: it lists each payment and what it cost (the `shinjuku` home screen shows the three newest). With Hermes's default settings, each new chat also makes a paid request for the chat's title, and Hermes can try again on the next two messages if no good title comes back. `hermes model` asks whether to use a free title from your first words instead (yes by default). A yes writes `model_upgrade_enabled: false` under `auxiliary:` → `title_generation:` in `~/.hermes/config.yaml`; Hermes then names each chat with no model call and no payment. To pay for titles again, run `hermes model` again and answer no to "Keep the free chat titles made from your first words?". The free title is also faster: Hermes sends a paid title request at the same time as your first question of a chat, and in our tests the answer then came several seconds later. `/retry` usually gives you a new answer, and that new answer is paid (see "What it does" for when it does not).
 
 ```bash
 hermes
