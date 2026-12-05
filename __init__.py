@@ -93,17 +93,21 @@ def _secret(name: str) -> str | None:
 #   the wallet's address: a resend after an error, a dropped connection or an answer cut at its length limit is the same
 #   request, and the wallet finishes or replays its one payment. An explicit key turns the wallet's own key off, so this
 #   plugin removes any key that it did not set.
-# - Only when THIS process read a whole, finished answer for the same body to the same wallet with the same key (choice 0
-#   ends with stop or tool_calls and holds text or a tool call; the stream had no broken or error event; and no
-#   x-shinjuku-refused header) does the next request with that body get a fresh random key: that is a /retry. The key
+# - Only when THIS process read a whole, finished answer for the same body to the same wallet with the same key (the
+#   strict test in _AnswerWatch: every doubt is "not finished") does the next request with that body get a fresh random
+#   key: that is a /retry. "Not finished" is always the safe side: no key, the wallet's own key answers, and the worst
+#   result is the old answer for free, never a second payment. The key
 #   comes from the system's random source, never from the body, because the wallet writes it in its log and status file.
 #   The /retry's own resends (an error, a drop, a cut) keep that key, in memory only.
-# - An empty finished answer does not count: Hermes may send that request again by itself, and that resend must not pay.
+# - An empty finished answer (no text but spaces, no named tool call) does not count: Hermes may send that request again
+#   by itself, and that resend must not pay.
 # - Hermes gives no sign of a /retry: a request with the same body (for example the same first question in a new chat
 #   with the same messages, within 10 minutes of a whole answer) is also a new paid answer.
-# Limits: right after Hermes starts again, this memory is empty, so a repeat shows the old answer for free while the
-# wallet keeps it (up to 10 minutes after the first ask); a Hermes restart in the middle of a /retry's answer shows the
-# first answer again, and that one paid answer is not shown.
+# Limits: right after Hermes starts again, this memory is empty (finished answers and open /retry keys), so a repeat
+# shows the first answer for free while the wallet keeps it (up to 10 minutes after the first ask), also when a paid
+# /retry answer came after it; a Hermes restart in the middle of a /retry's answer shows the first answer again, and that
+# one paid answer is not shown. A compressed answer, an answer over 8 MB and anything this reader does not know count as
+# not finished, so a /retry after them shows the old answer for free.
 KEY_HEADER = "Idempotency-Key"
 CHAT_PATH = "/chat/completions"
 WALLET_KEEPS_S = 600.0  # the wallet answers a body again for free for 10 minutes; after that a repeat pays anyway
@@ -156,83 +160,98 @@ def _retry_key(digest: str) -> str | None:
 
 
 class _AnswerWatch(httpx.SyncByteStream):
-    """Passes a 2xx answer through unchanged and notes when it is whole and finished: an SSE answer with its
-    "data: [DONE]" event, or a JSON answer read to its end. The OpenAI client stops reading at "data: [DONE]", before
-    the stream itself ends, so an SSE answer is settled inside the loop, after every event before [DONE] parsed well."""
+    """Passes a 2xx answer through unchanged and decides one thing: was it a whole, finished answer? Every doubt is "not
+    finished" (the rule, 2026-12-05): then the next request with this body carries no key, the wallet's own
+    key answers, and the worst result is the old answer for free, never a second payment. Finished is only:
+    - every byte read is clean UTF-8, and every event parses;
+    - each answer object has exactly one entry in "choices" and no "error";
+    - exactly one finish_reason is seen in the whole answer, and it is stop or tool_calls;
+    - the answer holds text that is not only spaces, or a tool call with a function name (Hermes treats anything else as
+      an empty answer and may send the request again by itself);
+    - an SSE answer: its "data: [DONE]" line comes, and nothing but line breaks follows it in what was read. The OpenAI
+      client stops reading at that line, before the stream ends, so the answer is settled there, inside the loop;
+    - a JSON answer: the whole body is read and parses."""
 
     def __init__(self, stream: Any, digest: str, key: str | None, sse: bool) -> None:
         self._stream, self._digest, self._key, self._sse = stream, digest, key, sse
-        self._buffer, self._data, self._read = "", [], 0
-        self._done = self._broken = self._settled = False
-        self._finish: str | None = None
-        self._output = False
+        self._bytes = bytearray()
+        self._settled = False
 
-    def _choice(self, answer: Any) -> None:
-        """Choice 0 only (Hermes reads choice 0). An error object or a malformed answer breaks it."""
+    def _shape(self, answer: Any, seen: dict) -> bool:
+        """Notes one answer object; False on any shape this reader does not know."""
         if not isinstance(answer, dict) or "error" in answer:
-            self._broken = True
-            return
-        for choice in answer.get("choices") or []:
-            if not isinstance(choice, dict) or choice.get("index", 0) != 0:
-                continue
-            part = choice.get("delta") if isinstance(choice.get("delta"), dict) else choice.get("message")
-            if isinstance(part, dict) and (part.get("content") or part.get("tool_calls")):
-                self._output = True
-            if choice.get("finish_reason"):
-                self._finish = choice["finish_reason"]
+            return False
+        choices = answer.get("choices")
+        if not isinstance(choices, list) or len(choices) > 1:
+            return False
+        for choice in choices:
+            if not isinstance(choice, dict):
+                return False
+            part = choice.get("delta") if self._sse else choice.get("message")
+            if part is not None and not isinstance(part, dict):
+                return False
+            part = part or {}
+            if isinstance(part.get("content"), str):
+                seen["text"] += part["content"]
+            for call in part.get("tool_calls") or []:
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict) and str(function.get("name") or "").strip():
+                    seen["tool"] = True
+            if choice.get("finish_reason") is not None:
+                seen["finishes"].append(choice["finish_reason"])
+        return True
 
-    def _event(self) -> None:
-        """One SSE event: its data lines joined with a line break, as the SSE format says."""
-        data, self._data = "\n".join(self._data), []
-        if not data:
-            return
-        if data.strip() == "[DONE]":
-            self._done = True
-            return
+    def _finished(self) -> bool:
+        """The verdict on the bytes read so far (SSE: up to [DONE]; JSON: the whole body)."""
         try:
-            self._choice(json.loads(data))
-        except ValueError:
-            self._broken = True
-
-    def _lines(self, chunk: bytes) -> None:
-        self._buffer += chunk.decode("utf-8", "replace")
-        # A line ends at CRLF, CR or LF. A CR at the very end may be the first half of a CRLF in the next chunk.
-        text, keep = (self._buffer[:-1], "\r") if self._buffer.endswith("\r") else (self._buffer, "")
-        *lines, rest = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        self._buffer = rest + keep
-        for line in lines:
-            if line == "":
-                self._event()
-            elif line.startswith("data:"):
-                self._data.append(line[5:][1:] if line[5:].startswith(" ") else line[5:])
+            text = bytes(self._bytes).decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        seen: dict = {"text": "", "tool": False, "finishes": []}
+        if self._sse:
+            lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            done_at = next((i for i, line in enumerate(lines) if line.strip() == "data: [DONE]"), None)
+            if done_at is None or any(line.strip() for line in lines[done_at + 1:]):
+                return False
+            for line in lines[:done_at]:
+                if not line.strip() or line.startswith(":"):
+                    continue
+                if not line.startswith("data: "):
+                    return False  # an event field this reader does not know (event:, id:, a split data line ...)
+                try:
+                    if not self._shape(json.loads(line[6:]), seen):
+                        return False
+                except ValueError:
+                    return False
+        else:
+            try:
+                if not self._shape(json.loads(text), seen):
+                    return False
+            except ValueError:
+                return False
+        usable = bool(seen["text"].strip()) or seen["tool"]
+        return usable and len(seen["finishes"]) == 1 and seen["finishes"][0] in ("stop", "tool_calls")
 
     def _settle(self) -> None:
-        """Once, at the end of a whole answer: a finished one makes the next request with this body a /retry."""
         if self._settled:
             return
         self._settled = True
-        if not self._broken and self._output and self._finish in ("stop", "tool_calls"):
+        if self._finished():
             _answer_finished(self._digest, self._key)
 
     def __iter__(self):
-        whole = bytearray()
         for chunk in self._stream:
-            self._read += len(chunk)
-            if self._read <= ANSWER_READ_MAX and not self._settled:
-                if self._sse:
-                    self._lines(chunk)
-                    if self._done:
-                        self._settle()
-                else:
-                    whole += chunk
+            if not self._settled:
+                self._bytes += chunk
+                if len(self._bytes) > ANSWER_READ_MAX:
+                    self._settled = True  # too long to judge: not finished
+                    self._bytes = bytearray()
+                elif self._sse and b"data: [DONE]" in self._bytes:
+                    self._settle()
             yield chunk
-        if self._sse or self._read > ANSWER_READ_MAX:
-            return
-        try:
-            self._choice(json.loads(bytes(whole)))
-        except (ValueError, UnicodeDecodeError):
-            return
-        self._settle()
+        if not self._settled and not self._sse:
+            self._settle()  # a JSON answer read to its end
+        self._settled = True  # an SSE stream that ended without [DONE]: not finished
 
     def close(self) -> None:
         self._stream.close()
