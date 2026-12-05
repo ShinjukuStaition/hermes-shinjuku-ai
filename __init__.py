@@ -113,8 +113,19 @@ CHAT_PATH = "/chat/completions"
 WALLET_KEEPS_S = 600.0  # the wallet answers a body again for free for 10 minutes; after that a repeat pays anyway
 FINISHED_KEEP = 4096  # bodies remembered at most (an answer is at most 4,096 tokens, so 4,096 answers in 10 minutes is far)
 ANSWER_READ_MAX = 8 * 1024 * 1024  # a longer answer is not read for its end, so it never counts as finished
-_finished: OrderedDict[str, float] = OrderedDict()  # request digest -> when its whole, finished answer was read
+# Hermes 0.23.6 sends a request again with the same body by itself after some answers that it judges unusable; each
+# such answer counts as not finished here, so that resend carries no key (the wallet replays it, free):
+# - text with "<REASONING_SCRATCHPAD>" and no "</REASONING_SCRATCHPAD>" (agent/turn_response_intake.py, up to 2 resends);
+# - a named tool call whose arguments are not JSON (agent/turn_tool_validation.py, up to 2 resends);
+# - an empty answer, or one of only spaces (agent/turn_empty_response.py).
+# A later Hermes can add another such test. So one body gets at most ONE fresh key in the wallet's 10 minutes
+# (the bound, 2026-12-05): after that key's answer was read whole, a further send of the same body keeps that
+# key, and the wallet gives that answer again, free. An unknown resend can cost one extra payment for a message, never
+# two or more; a second /retry of the same message in those 10 minutes shows the first /retry's answer again.
+SCRATCHPAD_OPEN, SCRATCHPAD_CLOSE = "<REASONING_SCRATCHPAD>", "</REASONING_SCRATCHPAD>"
+_finished: OrderedDict[str, float] = OrderedDict()  # request digest -> when its whole, finished keyless answer was read
 _retry_keys: dict[str, str] = {}  # request digest -> the key of a /retry whose answer is not finished yet
+_spent: OrderedDict[str, tuple[str, float]] = OrderedDict()  # request digest -> (its one key, when its answer was read)
 
 
 def _request_digest(request: Any) -> str | None:
@@ -132,25 +143,44 @@ def _request_digest(request: Any) -> str | None:
     return hashlib.sha256(json.dumps([where, body], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _forget_old(now: float) -> None:
+    """Drops what the wallet no longer answers again for free (10 minutes); called with _lock held."""
+    while _finished and now - next(iter(_finished.values())) > WALLET_KEEPS_S:
+        _finished.popitem(last=False)
+    while _spent and now - next(iter(_spent.values()))[1] > WALLET_KEEPS_S:
+        _spent.popitem(last=False)
+
+
 def _answer_finished(digest: str, key: str | None) -> None:
-    """The whole, finished answer of a request sent with *key* (None: no key). It counts only while that request is still
-    the newest one for this body: an older answer that ends late must not end a /retry that started after it."""
+    """The whole, finished answer of a request sent with *key* (None: no key). A keyless answer makes the next send of
+    this body a /retry, unless a /retry of it is open or was already answered; the open /retry's own answer spends its
+    key. An older answer that ends late changes nothing."""
+    now = time.monotonic()
     with _lock:
-        if _retry_keys.get(digest) != key:
-            return
-        _retry_keys.pop(digest, None)
-        _finished[digest] = time.monotonic()
-        _finished.move_to_end(digest)
-        while len(_finished) > FINISHED_KEEP:
-            _finished.popitem(last=False)
+        _forget_old(now)
+        if key is None:
+            if digest in _retry_keys or digest in _spent:
+                return
+            _finished[digest] = now
+            _finished.move_to_end(digest)
+            while len(_finished) > FINISHED_KEEP:
+                _finished.popitem(last=False)
+        elif _retry_keys.get(digest) == key:
+            del _retry_keys[digest]
+            _finished.pop(digest, None)
+            _spent[digest] = (key, now)
+            while len(_spent) > FINISHED_KEEP:
+                _spent.popitem(last=False)
 
 
 def _retry_key(digest: str) -> str | None:
-    """The key for a request with this digest: the open /retry's key, a fresh one after a whole finished answer, or None."""
+    """The key for a request with this digest: the spent /retry key (the bound), the open /retry's key, a fresh one after
+    a whole finished keyless answer, or None."""
     now = time.monotonic()
     with _lock:
-        while _finished and now - next(iter(_finished.values())) > WALLET_KEEPS_S:
-            _finished.popitem(last=False)
+        _forget_old(now)
+        if digest in _spent:
+            return _spent[digest][0]
         key = _retry_keys.get(digest)
         if key is None and digest in _finished:
             key = secrets.token_hex(16)  # 32 hex characters: matches the wallet's ^[A-Za-z0-9_-]{1,64}$
@@ -193,10 +223,23 @@ class _AnswerWatch(httpx.SyncByteStream):
             part = part or {}
             if isinstance(part.get("content"), str):
                 seen["text"] += part["content"]
-            for call in part.get("tool_calls") or []:
-                function = call.get("function") if isinstance(call, dict) else None
-                if isinstance(function, dict) and str(function.get("name") or "").strip():
-                    seen["tool"] = True
+            calls = part.get("tool_calls") or []
+            if not isinstance(calls, list):
+                return False
+            for position, call in enumerate(calls):
+                if not isinstance(call, dict):
+                    return False
+                function = call.get("function") or {}
+                if not isinstance(function, dict):
+                    return False
+                # A streamed call comes in pieces under its "index"; a whole message lists each call once.
+                slot = seen["tools"].setdefault(call.get("index", position) if self._sse else position, {"name": "", "args": ""})
+                if isinstance(function.get("name"), str):
+                    slot["name"] += function["name"]
+                if isinstance(function.get("arguments"), str):
+                    slot["args"] += function["arguments"]
+                elif function.get("arguments") is not None:
+                    return False
             if choice.get("finish_reason") is not None:
                 seen["finishes"].append(choice["finish_reason"])
         return True
@@ -207,7 +250,7 @@ class _AnswerWatch(httpx.SyncByteStream):
             text = bytes(self._bytes).decode("utf-8")
         except UnicodeDecodeError:
             return False
-        seen: dict = {"text": "", "tool": False, "finishes": []}
+        seen: dict = {"text": "", "tools": {}, "finishes": []}
         if self._sse:
             lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
             done_at = next((i for i, line in enumerate(lines) if line.strip() == "data: [DONE]"), None)
@@ -229,7 +272,16 @@ class _AnswerWatch(httpx.SyncByteStream):
                     return False
             except ValueError:
                 return False
-        usable = bool(seen["text"].strip()) or seen["tool"]
+        named = [tool for tool in seen["tools"].values() if tool["name"].strip()]
+        for tool in named:  # Hermes sends again by itself when a named call's arguments are not JSON
+            if tool["args"].strip():
+                try:
+                    json.loads(tool["args"])
+                except ValueError:
+                    return False
+        if SCRATCHPAD_OPEN in seen["text"] and SCRATCHPAD_CLOSE not in seen["text"]:
+            return False  # Hermes sends again by itself (agent/turn_response_intake.py)
+        usable = bool(seen["text"].strip()) or bool(named)
         return usable and len(seen["finishes"]) == 1 and seen["finishes"][0] in ("stop", "tool_calls")
 
     def _settle(self) -> None:
