@@ -572,10 +572,28 @@ class ShinjukuProfile(ProviderProfile):
         # nothing answered there. The wallet's own refusals carry their own words.
         if status_code is not None or _wallet_url(base_url) != DEFAULT_BASE_URL:
             return ()
-        return (f"Your Shinjuku wallet is not answering. To start its private AI address, {START_STEP}.",)
+        # Hermes prints these lines on every failed try (agent/turn_overflow.py, force=True) and tries again by
+        # itself for minutes: a live run on 2026-12-05 printed one long line 23 times, cut inside words by the
+        # window. So the words come at the first failure and then at most once in DOWN_HINT_EVERY_S, each line
+        # short enough for an 80-column window.
+        global _down_hint_at
+        now = time.monotonic()
+        with _lock:
+            if _down_hint_at is not None and now - _down_hint_at < DOWN_HINT_EVERY_S:
+                return ()
+            _down_hint_at = now
+        return DOWN_HINT
 
 
 KEY_TRIES = 3
+# What Hermes shows while nothing answers at the wallet's address, one short line each (see request_rejection_hint).
+DOWN_HINT = ("Your Shinjuku wallet is not answering.",
+             "To start its private AI address, type shinjuku in a terminal and press i;",
+             "if it asks to start the private AI address, answer y.",
+             "Hermes tries again by itself; Ctrl+C stops these tries.",
+             "To see what was paid, type shinjuku payments in a terminal.")
+DOWN_HINT_EVERY_S = 120.0
+_down_hint_at: float | None = None
 # Hermes tool groups that send words, links or files to other companies.
 OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen", "video_gen", "tts", "connections")
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
