@@ -55,7 +55,7 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
    hermes plugins install shinjuku-ai
    ```
 
-   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. Paste the key from step 3: Hermes shows it as stars. When Hermes asks "Enable 'shinjuku-ai' now? [y/N]", type `y`, then press Enter. With Enter alone, the plugin stays off.
+   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. Paste the key from step 3: Hermes shows it as stars. When Hermes asks "Enable 'shinjuku-ai' now? [y/N]", type `y`, then press Enter. Hermes loads a model provider plugin with any answer here: `y` adds it to `plugins.enabled`; Enter alone or `n` leaves it out of that list, and Hermes then says "Provider plugins are active without an entry in plugins.enabled". `hermes plugins disable shinjuku-ai` turns it off. If you press Ctrl+C at the key question, Hermes skips the key and asks the next question; `hermes model` (step 5) then asks for the key.
 5. Pick a private model:
 
    ```bash
@@ -63,7 +63,8 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
    ```
 
    Pick "Private models, paid in USDC by your own Shinjuku wallet on this computer", then a model. The list shows each
-   model's name and no price. The prices below are about what a short first question in a new Hermes chat cost on
+   model's name, and DeepSeek's price; its title says that the other prices are here and that this step signs out
+   the login of another provider that was active. The prices below are about what a short first question in a new Hermes chat cost on
    5 December 2026, paid from the balance: the DeepSeek price was measured, the others are worked out from Shinjuku's
    rates that day. A question in Hermes costs more than the same question in the wallet's own chat, because Hermes
    sends its list of tools and its instructions with each question.
@@ -88,7 +89,7 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
 
 ## Get your key
 
-Type `shinjuku` in a terminal and press `i`. When it says that no private AI address is running, type `y`, then press Enter: the wallet starts the address on this computer and shows you its key. Copy the key. At "Stop the private AI address now?", press Enter to keep it running. Press `q` to go back to the home screen, then `q` again to close Shinjuku. The address keeps running. The key is only for programs on this computer.
+Type `shinjuku` in a terminal and press `i`. When it says that no private AI address is running, type `y`, then press Enter: the wallet starts the address on this computer. Newer wallets then ask "Start your private AI address each time you log in (beta)?": Enter is yes, and the address then starts by itself each time you log in; `n` is no. The wallet shows you the key. Copy the key. At "Stop the private AI address now?", press Enter to keep it running. Press `q` to go back to the home screen, then `q` again to close Shinjuku. The address keeps running. The key is only for programs on this computer.
 
 ## Use
 

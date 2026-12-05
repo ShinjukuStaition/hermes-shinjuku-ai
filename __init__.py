@@ -580,6 +580,9 @@ KEY_TRIES = 3
 OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen", "video_gen", "tts", "connections")
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
 # "video analysis" and "connected apps" are this plugin's words).
+# What a first question in a new Hermes chat cost, from the README's step 5 table (5 December 2026, free chat title):
+# the one measured price. The menu shows it after the model's short name.
+PRICE_NOTES = {"deepseek-v4-1-flash-private": "about 0.006 USDC a question"}
 OUTSIDE_WORDS = {"web": "web search and page reads", "browser": "browser automation", "x_search": "X (Twitter) search",
                  "vision": "image analysis", "video": "video analysis", "image_gen": "image generation",
                  "video_gen": "video generation", "tts": "text-to-speech", "connections": "connected apps"}
@@ -619,9 +622,12 @@ def _ask_about_outside_tools() -> None:
         return
     _say("\nThese tools can send your words or links to other companies, outside the private AI: " + ", ".join(OUTSIDE_WORDS.get(name, name) for name in new)
           + ". The terminal and the Python tool stay on, and what they send over the network is not private.")
-    # The menu shows one line, so its words are short.
+    # Hermes's menu hides what was printed before it, so the question's own text names what a yes turns off; Hermes
+    # splits the text at its line ends (curses_radiolist, Hermes 0.23.6), and _wrapped puts them at word ends.
+    said = ("A yes turns off: " + ", ".join(OUTSIDE_WORDS.get(name, name) for name in new)
+            + ". They send your words or links to other companies. The terminal and the Python tool stay on.")
     if not prompt_yes_no("Turn off Hermes's web search and other outside tools in this profile?", default=False,
-                         description="They send your words or links to other companies. The terminal and Python tools stay on."):
+                         description=_wrapped(said)):
         _say("No tools were turned off.")
         return
     config = load_config()
@@ -666,16 +672,16 @@ def _ask_about_title_payment() -> None:
         return
     if _on(title.get("model_upgrade_enabled", True)):
         if not prompt_yes_no("Use a free chat title made from your first words, instead of a paid one?", default=True,
-                             description="Otherwise Hermes pays the model once for a short title for each new chat."):
-            _say(f"Chat titles stay paid: each new chat pays the model once for its title. {again}")
+                             description="Otherwise Hermes pays the model at least once for a short title for each new chat."):
+            _say(f"Chat titles stay paid: each new chat pays the model at least once for its title. {again}")
             return
         paid, said = False, f"Saved: Hermes now names each chat from your first words, with no payment. {again}"
     else:
         if prompt_yes_no("Keep the free chat titles made from your first words?", default=True,
-                         description="If you answer no, Hermes pays the model once for a short title for each new chat."):
+                         description="If you answer no, Hermes pays the model at least once for a short title for each new chat."):
             _say(f"Chat titles stay free. {again}")
             return
-        paid, said = True, f"Saved: Hermes now pays the model once for a short title for each new chat. {again}"
+        paid, said = True, f"Saved: Hermes now pays the model at least once for a short title for each new chat. {again}"
     config = load_config()
     config.setdefault("auxiliary", {}).setdefault("title_generation", {})["model_upgrade_enabled"] = paid
     save_config(config)
@@ -727,7 +733,13 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
         return
     # Hermes shows each note after the model's id: the wallet's plain name of the model ("DeepSeek (V4.1 Flash)").
     notes = {m: row["name"] for m in models if (row := _row(m)) and row.get("name") and row["name"] != m}
-    model = prompt_model_selection(models, current_model=current_model, notes=notes or None)
+    for m, price in PRICE_NOTES.items():
+        if m in models:
+            notes[m] = f"{(_row(m) or {}).get('short') or notes.get(m) or m}, {price}"
+    # The title is one row of Hermes's menu, cut at the window's edge, so it stays under 80 characters. Choosing saves
+    # the model and Hermes then signs out the login of another active provider (persist_model_selection, Hermes 0.23.6).
+    model = prompt_model_selection(models, current_model=current_model, notes=notes or None,
+                                   title="Select default model (prices: README step 5; this signs out other logins):")
     if not model:
         _say("Nothing was changed.")
         return
