@@ -351,6 +351,10 @@ def _ask_about_title_payment() -> None:
     title = title or {}
     if not _on(title.get("enabled")) or not _on(title.get("model_upgrade_enabled")):
         return
+    # A title route that the user set (another provider, model or address) is not this model: no question then.
+    if str(title.get("provider") or "auto").strip().lower() not in ("auto", "main") or any(
+            str(title.get(key) or "").strip() for key in ("model", "base_url")):
+        return
     if not prompt_yes_no("Use the free chat title from your first words instead of a paid one?", default=True,
                          description="Hermes can pay the model for a short title for each new chat (a second, smaller "
                                      "payment)."):
