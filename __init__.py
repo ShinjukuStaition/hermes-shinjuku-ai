@@ -88,100 +88,137 @@ def _secret(name: str) -> str | None:
 # /retry. Hermes's /retry sends the same request again, and the wallet answers a request it saw in the last 10 minutes
 # with the answer it already gave, for free (its key for a request without an Idempotency-Key is made from the request
 # body without stream and stream_options; wallet inference/serve.mjs). So /retry showed the old answer. The rule below
-# (the rule, 2026-12-05, on the wallet's own behavior) gives /retry a new paid answer and never
-# pays twice for one message:
+# (the rule, 2026-12-05, on the wallet's own behavior) gives /retry a new paid answer:
 # - A request goes out with NO Idempotency-Key, so the wallet's own key keeps working across restarts of Hermes and of
 #   the wallet's address: a resend after an error, a dropped connection or an answer cut at its length limit is the same
-#   request, and the wallet finishes or replays its one payment.
-# - Only when THIS process read a whole, finished answer for the same body (finish_reason stop or tool_calls, with text
-#   or a tool call, and no x-shinjuku-refused header) does the next request with that body get a fresh random key: that
-#   is a /retry. The key comes from the system's random source, never from the body, because the wallet writes it in
-#   its log and status file. The /retry's own resends (an error, a drop, a cut) keep that key, in memory only.
-# Limits: after Hermes restarts, the memory is empty, so a /retry shows the old answer for free (10 minutes); a Hermes
-# restart in the middle of a /retry's answer shows the first answer again, and that one paid answer is not shown.
+#   request, and the wallet finishes or replays its one payment. An explicit key turns the wallet's own key off, so this
+#   plugin removes any key that it did not set.
+# - Only when THIS process read a whole, finished answer for the same body to the same wallet with the same key (choice 0
+#   ends with stop or tool_calls and holds text or a tool call; the stream had no broken or error event; and no
+#   x-shinjuku-refused header) does the next request with that body get a fresh random key: that is a /retry. The key
+#   comes from the system's random source, never from the body, because the wallet writes it in its log and status file.
+#   The /retry's own resends (an error, a drop, a cut) keep that key, in memory only.
+# - An empty finished answer does not count: Hermes may send that request again by itself, and that resend must not pay.
+# - Hermes gives no sign of a /retry: a request with the same body (for example the same first question in a new chat
+#   with the same messages, within 10 minutes of a whole answer) is also a new paid answer.
+# Limits: right after Hermes starts again, this memory is empty, so a repeat shows the old answer for free while the
+# wallet keeps it (up to 10 minutes after the first ask); a Hermes restart in the middle of a /retry's answer shows the
+# first answer again, and that one paid answer is not shown.
 KEY_HEADER = "Idempotency-Key"
 CHAT_PATH = "/chat/completions"
-FINISHED_KEEP = 256  # bodies remembered (oldest dropped first)
+WALLET_KEEPS_S = 600.0  # the wallet answers a body again for free for 10 minutes; after that a repeat pays anyway
+FINISHED_KEEP = 4096  # bodies remembered at most (an answer is at most 4,096 tokens, so 4,096 answers in 10 minutes is far)
 ANSWER_READ_MAX = 8 * 1024 * 1024  # a longer answer is not read for its end, so it never counts as finished
-_finished: OrderedDict[str, None] = OrderedDict()  # body digests whose whole, finished answer this process read
-_retry_keys: dict[str, str] = {}  # body digest -> the key of a /retry whose answer is not finished yet
+_finished: OrderedDict[str, float] = OrderedDict()  # request digest -> when its whole, finished answer was read
+_retry_keys: dict[str, str] = {}  # request digest -> the key of a /retry whose answer is not finished yet
 
 
-def _body_digest(content: bytes) -> str | None:
-    """A digest of a chat request body without stream and stream_options (a resend after an error may drop them). Kept in
-    memory only, never sent."""
+def _request_digest(request: Any) -> str | None:
+    """A digest of where a chat request goes (the wallet's address and key) and its body without stream and
+    stream_options (a resend after an error may drop them). Kept in memory only, never sent."""
     try:
-        body = json.loads(content)
+        body = json.loads(request.read())
     except (ValueError, UnicodeDecodeError):
         return None
     if not isinstance(body, dict):
         return None
     body.pop("stream", None)
     body.pop("stream_options", None)
-    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    where = [str(request.url.copy_with(query=None)), request.headers.get("authorization", "")]
+    return hashlib.sha256(json.dumps([where, body], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _answer_finished(digest: str) -> None:
-    """The whole answer for *digest* ended with stop or tool_calls: the next request with this body is a /retry."""
+def _answer_finished(digest: str, key: str | None) -> None:
+    """The whole, finished answer of a request sent with *key* (None: no key). It counts only while that request is still
+    the newest one for this body: an older answer that ends late must not end a /retry that started after it."""
     with _lock:
+        if _retry_keys.get(digest) != key:
+            return
         _retry_keys.pop(digest, None)
-        _finished[digest] = None
+        _finished[digest] = time.monotonic()
         _finished.move_to_end(digest)
         while len(_finished) > FINISHED_KEEP:
             _finished.popitem(last=False)
 
 
-def _note_choice(choice: Any, seen: dict) -> None:
-    if not isinstance(choice, dict):
-        return
-    part = choice.get("delta") if isinstance(choice.get("delta"), dict) else choice.get("message")
-    if isinstance(part, dict) and (part.get("content") or part.get("tool_calls")):
-        seen["output"] = True
-    if choice.get("finish_reason"):
-        seen["finish"] = choice["finish_reason"]
+def _retry_key(digest: str) -> str | None:
+    """The key for a request with this digest: the open /retry's key, a fresh one after a whole finished answer, or None."""
+    now = time.monotonic()
+    with _lock:
+        while _finished and now - next(iter(_finished.values())) > WALLET_KEEPS_S:
+            _finished.popitem(last=False)
+        key = _retry_keys.get(digest)
+        if key is None and digest in _finished:
+            key = secrets.token_hex(16)  # 32 hex characters: matches the wallet's ^[A-Za-z0-9_-]{1,64}$
+            _retry_keys[digest] = key
+            del _finished[digest]
+        return key
 
 
 class _AnswerWatch(httpx.SyncByteStream):
     """Passes a 2xx answer through unchanged and notes when it is whole and finished: an SSE answer with its
     "data: [DONE]" event, or a JSON answer read to its end. The OpenAI client stops reading at "data: [DONE]", before
-    the stream itself ends, so an SSE answer is settled inside the loop, before the chunk that holds that event goes on."""
+    the stream itself ends, so an SSE answer is settled inside the loop, after every event before [DONE] parsed well."""
 
-    def __init__(self, stream: Any, digest: str, sse: bool) -> None:
-        self._stream, self._digest, self._sse = stream, digest, sse
-        self._buffer, self._read, self._done, self._settled = b"", 0, False, False
-        self._seen: dict = {"finish": None, "output": False}
+    def __init__(self, stream: Any, digest: str, key: str | None, sse: bool) -> None:
+        self._stream, self._digest, self._key, self._sse = stream, digest, key, sse
+        self._buffer, self._data, self._read = "", [], 0
+        self._done = self._broken = self._settled = False
+        self._finish: str | None = None
+        self._output = False
+
+    def _choice(self, answer: Any) -> None:
+        """Choice 0 only (Hermes reads choice 0). An error object or a malformed answer breaks it."""
+        if not isinstance(answer, dict) or "error" in answer:
+            self._broken = True
+            return
+        for choice in answer.get("choices") or []:
+            if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+                continue
+            part = choice.get("delta") if isinstance(choice.get("delta"), dict) else choice.get("message")
+            if isinstance(part, dict) and (part.get("content") or part.get("tool_calls")):
+                self._output = True
+            if choice.get("finish_reason"):
+                self._finish = choice["finish_reason"]
+
+    def _event(self) -> None:
+        """One SSE event: its data lines joined with a line break, as the SSE format says."""
+        data, self._data = "\n".join(self._data), []
+        if not data:
+            return
+        if data.strip() == "[DONE]":
+            self._done = True
+            return
+        try:
+            self._choice(json.loads(data))
+        except ValueError:
+            self._broken = True
+
+    def _lines(self, chunk: bytes) -> None:
+        self._buffer += chunk.decode("utf-8", "replace")
+        # A line ends at CRLF, CR or LF. A CR at the very end may be the first half of a CRLF in the next chunk.
+        text, keep = (self._buffer[:-1], "\r") if self._buffer.endswith("\r") else (self._buffer, "")
+        *lines, rest = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self._buffer = rest + keep
+        for line in lines:
+            if line == "":
+                self._event()
+            elif line.startswith("data:"):
+                self._data.append(line[5:][1:] if line[5:].startswith(" ") else line[5:])
 
     def _settle(self) -> None:
         """Once, at the end of a whole answer: a finished one makes the next request with this body a /retry."""
         if self._settled:
             return
         self._settled = True
-        if self._seen["output"] and self._seen["finish"] in ("stop", "tool_calls"):
-            _answer_finished(self._digest)
-
-    def _lines(self, chunk: bytes) -> None:
-        self._buffer += chunk
-        *lines, self._buffer = self._buffer.split(b"\n")
-        for line in lines:
-            line = line.strip()
-            if not line.startswith(b"data:"):
-                continue
-            data = line[5:].strip()
-            if data == b"[DONE]":
-                self._done = True
-                continue
-            try:
-                event = json.loads(data)
-            except ValueError:
-                continue
-            for choice in (event.get("choices") or []) if isinstance(event, dict) else []:
-                _note_choice(choice, self._seen)
+        if not self._broken and self._output and self._finish in ("stop", "tool_calls"):
+            _answer_finished(self._digest, self._key)
 
     def __iter__(self):
         whole = bytearray()
         for chunk in self._stream:
             self._read += len(chunk)
-            if self._read <= ANSWER_READ_MAX:
+            if self._read <= ANSWER_READ_MAX and not self._settled:
                 if self._sse:
                     self._lines(chunk)
                     if self._done:
@@ -189,16 +226,13 @@ class _AnswerWatch(httpx.SyncByteStream):
                 else:
                     whole += chunk
             yield chunk
-        if self._read > ANSWER_READ_MAX:
+        if self._sse or self._read > ANSWER_READ_MAX:
             return
-        if not self._sse:
-            try:
-                answer = json.loads(bytes(whole))
-            except (ValueError, UnicodeDecodeError):
-                return
-            for choice in (answer.get("choices") or []) if isinstance(answer, dict) else []:
-                _note_choice(choice, self._seen)
-            self._settle()
+        try:
+            self._choice(json.loads(bytes(whole)))
+        except (ValueError, UnicodeDecodeError):
+            return
+        self._settle()
 
     def close(self) -> None:
         self._stream.close()
@@ -211,24 +245,26 @@ class _RetryKeyTransport(httpx.BaseTransport):
         self._inner = httpx.HTTPTransport()
 
     def handle_request(self, request: Any) -> Any:
-        digest = None
-        url = str(request.url)
-        if (request.method == "POST" and url.endswith(CHAT_PATH) and _wallet_url(url[: -len(CHAT_PATH)]) is not None
-                and KEY_HEADER not in request.headers):
-            digest = _body_digest(request.read())
+        digest = key = None
+        url = request.url.copy_with(query=None)
+        path = url.raw_path.decode("ascii", "replace")
+        to_wallet = (request.method == "POST" and path.endswith(CHAT_PATH)
+                     and _wallet_url(str(url)[: -len(CHAT_PATH)]) is not None)
+        if to_wallet:
+            # Only this plugin sets the key (an outside key would turn the wallet's own key off), and the answer comes
+            # uncompressed, so the watch below reads what Hermes reads.
+            request.headers.pop(KEY_HEADER, None)
+            request.headers["Accept-Encoding"] = "identity"
+            digest = _request_digest(request)
             if digest is not None:
-                with _lock:
-                    key = _retry_keys.get(digest)
-                    if key is None and digest in _finished:
-                        key = secrets.token_hex(16)  # 32 hex characters: matches the wallet's ^[A-Za-z0-9_-]{1,64}$
-                        _retry_keys[digest] = key
-                        del _finished[digest]
+                key = _retry_key(digest)
                 if key is not None:
                     request.headers[KEY_HEADER] = key
         response = self._inner.handle_request(request)
-        if digest is not None and 200 <= response.status_code < 300 and not response.headers.get("x-shinjuku-refused"):
+        if (digest is not None and 200 <= response.status_code < 300 and "x-shinjuku-refused" not in response.headers
+                and response.headers.get("content-encoding", "identity").strip().lower() in ("", "identity")):
             sse = "text/event-stream" in str(response.headers.get("content-type") or "").lower()
-            response.stream = _AnswerWatch(response.stream, digest, sse)
+            response.stream = _AnswerWatch(response.stream, digest, key, sse)
         return response
 
     def close(self) -> None:
@@ -236,11 +272,15 @@ class _RetryKeyTransport(httpx.BaseTransport):
 
 
 def _client(**client_kwargs: Any) -> Any:
-    """The standard OpenAI client, with _RetryKeyTransport. No proxy: the wallet's address is on this computer."""
+    """The standard OpenAI client, with _RetryKeyTransport and this plugin's headers. No proxy: the wallet's address is
+    on this computer. Hermes's helper requests (chat titles) build their client here with only the key and the address
+    (agent/auxiliary_client.py _api_key_profile_supplied_client, Hermes 0.23.6), so HEADERS are added here."""
     import openai
 
     allowed = {"api_key", "base_url", "default_headers", "default_query", "timeout", "max_retries"}
-    kwargs = {name: value for name, value in client_kwargs.items() if name in allowed and value is not None}
+    kwargs = {name: value for name, value in client_kwargs.items()
+              if name in allowed and (value is not None or name == "timeout")}
+    kwargs["default_headers"] = {**dict(kwargs.get("default_headers") or {}), **HEADERS}
     # Hermes's own client sets no SDK retries (its own loop sends again), so a missing value stays 0 here too.
     if not isinstance(kwargs.get("max_retries"), int):
         kwargs["max_retries"] = 0
