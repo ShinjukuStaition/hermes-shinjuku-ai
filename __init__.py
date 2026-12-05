@@ -49,7 +49,7 @@ LOOKUP_TIMEOUT_S = 2.0
 # kept longer than that after its last use, so a second try of a request is the same request.
 KEEP_S = 1800
 
-START_STEP = "type shinjuku in a terminal, press i, and answer y"
+START_STEP = "type shinjuku in a terminal and press i; if it asks to start the private AI address, answer y"
 
 NAMES = ("shinjuku", "shinjuku-ai")
 PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy")
