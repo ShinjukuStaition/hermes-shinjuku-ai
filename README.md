@@ -8,11 +8,27 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
 
 ## Install
 
-1. Install the Shinjuku wallet once. It needs Node.js 24.22.1 or newer, or Node.js 22.23.4 or newer. In a Linux terminal, type:
+1. Install the Shinjuku wallet once. In a terminal, copy the line for your system.
+
+   Linux (it needs Node.js 24.22.1 or newer, or Node.js 22.23.4 or newer):
 
    ```bash
    npx -y shinjuku setup
    ```
+
+   Windows PowerShell (it needs no Node.js):
+
+   ```powershell
+   irm https://shinjukustaition.com/install.ps1 | iex
+   ```
+
+   Windows Command Prompt (it needs no Node.js):
+
+   ```bat
+   curl -fsSL --retry 3 --retry-all-errors https://shinjukustaition.com/install.cmd -o "%TEMP%\install.cmd" && "%TEMP%\install.cmd" && del "%TEMP%\install.cmd"
+   ```
+
+   The two Windows lines are the ones in the wallet's own guide. They download Shinjuku from shinjukustaition.com and Node.js from nodejs.org directly, before Tor is set up, so both see your IP address for that download. We have run this plugin on Linux only, not yet on Windows.
 
    When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. If setup's last lines offer "Private AI in Hermes", do not run the command shown there. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
 
