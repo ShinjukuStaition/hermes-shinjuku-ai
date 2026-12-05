@@ -166,6 +166,7 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
                 if isinstance(words, list) else (),
                 "max_output": _positive_int(row.get("max_output_tokens")),
                 "context": _positive_int(row.get("context_length")),
+                "name": row["name"].strip() if isinstance(row.get("name"), str) else "",
             }
     except Exception as exc:  # noqa: BLE001 - no list now: the kept one stays
         logger.debug("shinjuku-ai: the model list was not read: %s", type(exc).__name__)
@@ -335,36 +336,45 @@ def _on(value: Any) -> bool:
 
 
 def _ask_about_title_payment() -> None:
-    """One question, default yes, asked only while Hermes pays the model for chat titles.
+    """The chat title question, asked at each run of hermes model while Hermes's titles go to this model.
 
-    Hermes's auxiliary.title_generation (provider "auto") asks the main model, so each new chat makes one more paid
-    request (agent/title_generator.py, Hermes 0.23.6). model_upgrade_enabled: false keeps Hermes's own title from the
-    first words and makes no model call. Only a yes writes it, once, and says what it wrote."""
+    Hermes's auxiliary.title_generation (provider "auto") asks the main model for a title, so each new chat makes one
+    more paid request (agent/title_generator.py, Hermes 0.23.6). model_upgrade_enabled: false keeps Hermes's own title
+    from the first words and makes no model call. Both settings are on when config.yaml does not name them (Hermes's
+    config_defaults.py). While titles are paid, the question offers the free title (default yes); while they are free,
+    it offers to keep them free (default yes), so a no is the undo. Only an answer that changes the setting writes it."""
     from hermes_cli.config import load_config, read_raw_config, save_config
     from hermes_cli.setup import prompt_yes_no
 
+    again = "To change this, run hermes model again."
     aux = read_raw_config().get("auxiliary")
     title = aux.get("title_generation") if isinstance(aux, dict) else None
     if (aux is not None and not isinstance(aux, dict)) or (title is not None and not isinstance(title, dict)):
-        print("auxiliary.title_generation in config.yaml is not a block of settings, so it was left as it is.")
+        print("Your Hermes settings file has chat title settings that this step cannot read, so they were left as they are.")
         return
     title = title or {}
-    if not _on(title.get("enabled")) or not _on(title.get("model_upgrade_enabled")):
+    if not _on(title.get("enabled", True)):
         return
     # A title route that the user set (another provider, model or address) is not this model: no question then.
     if str(title.get("provider") or "auto").strip().lower() not in ("auto", "main") or any(
             str(title.get(key) or "").strip() for key in ("model", "base_url")):
         return
-    if not prompt_yes_no("Use the free chat title from your first words instead of a paid one?", default=True,
-                         description="Hermes can pay the model for a short title for each new chat (one more payment)."):
-        print("Chat titles stay as they are: each new chat pays the model once for its title.")
-        return
+    if _on(title.get("model_upgrade_enabled", True)):
+        if not prompt_yes_no("Use a free chat title made from your first words, instead of a paid one?", default=True,
+                             description="Otherwise Hermes pays the model once for a short title for each new chat."):
+            print(f"Chat titles stay paid: each new chat pays the model once for its title. {again}")
+            return
+        paid, said = False, f"Saved: Hermes now names each chat from your first words, with no payment. {again}"
+    else:
+        if prompt_yes_no("Keep the free chat titles made from your first words?", default=True,
+                         description="If you answer no, Hermes pays the model once for a short title for each new chat."):
+            print(f"Chat titles stay free. {again}")
+            return
+        paid, said = True, f"Saved: Hermes now pays the model once for a short title for each new chat. {again}"
     config = load_config()
-    aux_config = config.setdefault("auxiliary", {})
-    aux_config.setdefault("title_generation", {})["model_upgrade_enabled"] = False
+    config.setdefault("auxiliary", {}).setdefault("title_generation", {})["model_upgrade_enabled"] = paid
     save_config(config)
-    print("Written to config.yaml, auxiliary.title_generation.model_upgrade_enabled: false. Hermes now names each chat "
-          "from your first words. To undo it, set it to true.")
+    print(said)
 
 
 def _model_setup(config: Any, current_model: str, args: Any) -> None:
@@ -410,7 +420,9 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
                   "model again. If it fails again, type shinjuku in a terminal and press i: if it asks to start the private AI "
                   "address, answer y; if it asks to stop it, press Enter to keep it running.")
         return
-    model = prompt_model_selection(models, current_model=current_model)
+    # Hermes shows each note after the model's id: the wallet's plain name of the model ("DeepSeek (V4.1 Flash)").
+    notes = {m: row["name"] for m in models if (row := _row(m)) and row.get("name") and row["name"] != m}
+    model = prompt_model_selection(models, current_model=current_model, notes=notes or None)
     if not model:
         print("Nothing was changed.")
         return
