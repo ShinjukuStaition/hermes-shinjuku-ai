@@ -57,6 +57,8 @@ _rows: dict[str, dict] = {}
 _read_at: float | None = None
 _tried_at: float | None = None
 _key_refused = False
+# True when nothing listened at the wallet's address at the last failed read (it is not running).
+_address_down = False
 _kept: dict[str, tuple[dict | None, float]] = {}
 
 
@@ -141,7 +143,7 @@ def _positive_int(value: Any) -> int | None:
 
 def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str] | None:
     """The wallet's model list, kept in memory. None when it cannot be read; the kept list then stays."""
-    global _rows, _read_at, _tried_at, _key_refused
+    global _rows, _read_at, _tried_at, _key_refused, _address_down
     request = urllib.request.Request(f"{base_url}/models", headers={"Accept": "application/json", **HEADERS})
     if api_key:
         request.add_header("Authorization", f"Bearer {api_key}")
@@ -170,9 +172,13 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
         with _lock:
             _tried_at = time.monotonic()
             _key_refused = isinstance(exc, urllib.error.HTTPError) and exc.code == 401
+            # Only a refused connection shows that the address does not run. An error answer or a timeout does not show
+            # it either way (for example while Shinjuku's server restarts), so those get the retry words.
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError) else exc
+            _address_down = isinstance(reason, ConnectionRefusedError)
         return None
     with _lock:
-        _rows, _read_at, _tried_at, _key_refused = rows, time.monotonic(), time.monotonic(), False
+        _rows, _read_at, _tried_at, _key_refused, _address_down = rows, time.monotonic(), time.monotonic(), False, False
     return list(rows)
 
 
@@ -275,6 +281,11 @@ class ShinjukuProfile(ProviderProfile):
 KEY_TRIES = 3
 # Hermes tool groups that send words, links or files to other companies.
 OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen", "video_gen", "tts", "connections")
+# What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
+# "video analysis" and "connected apps" are this plugin's words).
+OUTSIDE_WORDS = {"web": "web search and page reads", "browser": "browser automation", "x_search": "X (Twitter) search",
+                 "vision": "image analysis", "video": "video analysis", "image_gen": "image generation",
+                 "video_gen": "video generation", "tts": "text-to-speech", "connections": "connected apps"}
 
 
 def _ask_about_outside_tools() -> None:
@@ -291,7 +302,7 @@ def _ask_about_outside_tools() -> None:
     new = [name for name in OUTSIDE_TOOLSETS if name not in off]
     if not new:
         return
-    print("\nThese tools can send your words or links to other companies, outside the private AI: " + ", ".join(new)
+    print("\nThese tools can send your words or links to other companies, outside the private AI: " + ", ".join(OUTSIDE_WORDS.get(name, name) for name in new)
           + ". The terminal and the Python tool stay on, and what they send over the network is not private.")
     # The menu shows one line, so its words are short.
     if not prompt_yes_no("Turn off Hermes's web search and other outside tools in this profile?", default=False,
@@ -339,8 +350,13 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
         return
     if not models:
         note_setup_failure("no_models")
-        print(f"Your Shinjuku wallet gave no model list, so nothing was changed. To start its private AI address, {START_STEP}; "
-              "then run hermes model again.")
+        if _address_down:
+            print(f"Your Shinjuku wallet gave no model list, so nothing was changed. To start its private AI address, {START_STEP}; "
+                  "then run hermes model again.")
+        else:
+            print("Your Shinjuku wallet gave no model list just now, so nothing was changed. Wait a minute, then run hermes "
+                  "model again. If it fails again, type shinjuku in a terminal and press i: if it asks to start the private AI "
+                  "address, answer y; if it asks to stop it, press Enter to keep it running.")
         return
     model = prompt_model_selection(models, current_model=current_model)
     if not model:

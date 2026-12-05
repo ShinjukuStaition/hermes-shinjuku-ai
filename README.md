@@ -6,7 +6,13 @@ Adds the model provider `shinjuku` to [Hermes Agent](https://github.com/NousRese
 
 Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and shows one line that says so. On 3 December 2026 the Hermes app from the Microsoft Store was still 0.23.5 on the Windows computer we tested, with no update offered, so this plugin does not install there yet.
 
+**Before you install it.** Hermes's provider setting is "auto" unless you changed it. With "auto", once the plugin has your key, Hermes can pick Shinjuku for its chats in place of its free model. Before your first chat, run `hermes model` and pick a private model (step 5 below).
+
 ## Install
+
+The Hermes catalog page shows `hermes plugins install shinjuku-ai` first. Do steps 1 to 3 first: the plugin's install asks for the key that step 3 gives.
+
+If Hermes is not installed yet, install it with the line on its own page. Its installer asks "How do you want to power Hermes?": press Enter for the first choice ("Free, start now"). Step 5 below changes it to Shinjuku.
 
 1. Install the Shinjuku wallet once. In a terminal, copy the line for your system.
 
@@ -32,7 +38,7 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
 
    When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. If setup's last lines offer "Private AI in Hermes", do not run the command shown there. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
 
-   If setup asks whether to install the `shinjuku` command, press Enter. Then open a new terminal, which knows `shinjuku`. The wallet is a separate, closed-source program. It is not part of this plugin, and this plugin never installs, updates or starts it. Full guide: github.com/ShinjukuStaition/shinjuku-shield
+   If setup asks "Ask your first private AI question now?", type `n`, then press Enter: your questions go through Hermes. If setup asks whether to install the `shinjuku` command, press Enter. Then open a new terminal, which knows `shinjuku`. The wallet is a separate, closed-source program. It is not part of this plugin, and this plugin never installs, updates or starts it. Full guide: github.com/ShinjukuStaition/shinjuku-shield
 2. Type `shinjuku` in a terminal, press `a` (add funds), and send USDC on Solana to the address it shows.
 3. Get your key: see the next section.
 4. Install the plugin:
@@ -41,15 +47,30 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
    hermes plugins install shinjuku-ai
    ```
 
-   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file.
+   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. Paste the key from step 3: Hermes shows it as stars. When Hermes asks "Enable 'shinjuku-ai' now? [y/N]", type `y`, then press Enter. With Enter alone, the plugin stays off.
+5. Pick a private model:
+
+   ```bash
+   hermes model
+   ```
+
+   Pick "Private models, paid in USDC by your own Shinjuku wallet on this computer", then a model.
 
 ## Get your key
 
-Type `shinjuku` in a terminal and press `i`. When it says that no private AI address is running, answer `y`: the wallet starts the address on this computer and shows you its key. The key is only for programs on this computer.
+Type `shinjuku` in a terminal and press `i`. When it says that no private AI address is running, type `y`, then press Enter: the wallet starts the address on this computer and shows you its key. Copy the key. At "Stop the private AI address now?", press Enter to keep it running. Press `q` to go back to the home screen, then `q` again to close Shinjuku. The address keeps running. The key is only for programs on this computer.
 
 ## Use
 
 With a proxy variable set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`), the plugin refuses, and Hermes can show only 'Something went wrong'. Set `NO_PROXY=127.0.0.1`, then start Hermes again.
+
+After step 5, type `hermes` in a terminal and ask your question. Each answer is paid from your wallet.
+
+```bash
+hermes
+```
+
+For one question without a chat, or to use another model only this time:
 
 ```bash
 hermes -z "hello" --provider shinjuku -m deepseek-v4-1-flash-private
