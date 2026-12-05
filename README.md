@@ -16,7 +16,13 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
 
 1. Install the Shinjuku wallet once. In a terminal, copy the line for your system.
 
-   Linux (it needs Node.js 24.22.1 or newer, or Node.js 22.23.4 or newer):
+   Linux (it needs no Node.js):
+
+   ```sh
+   curl -fsSL https://shinjukustaition.com/install.sh | sh
+   ```
+
+   Or, on Linux with Node.js 24.22.1 or newer, or Node.js 22.23.4 or newer:
 
    ```bash
    npx -y shinjuku setup
@@ -34,7 +40,7 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
    curl -fsSL --retry 3 --retry-all-errors https://shinjukustaition.com/install.cmd -o "%TEMP%\install.cmd" && "%TEMP%\install.cmd" && del "%TEMP%\install.cmd"
    ```
 
-   The two Windows lines are the ones in the wallet's own guide. They download Shinjuku from shinjukustaition.com and Node.js from nodejs.org directly, before Tor is set up, so both see your IP address for that download. We have run this plugin on Linux only, not yet on Windows.
+   The first Linux line and the two Windows lines are the ones in the wallet's own guide. They download Shinjuku from shinjukustaition.com and Node.js from nodejs.org directly, before Tor is set up, so both see your IP address for that download. We have run this plugin on Linux only, not yet on Windows.
 
    When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. If setup's last lines offer "Private AI in Hermes", do not run the command shown there. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
 
@@ -91,7 +97,7 @@ After you restart the computer, start the address again: type `shinjuku`, press 
 ## What it does
 
 - Lists the wallet's private models, read live from the wallet. The wallet refuses any other model before payment.
-- Sets one answer limit for every request: 4,096 tokens, or your own `model.max_tokens` when it is lower. Hermes asks again when a tool call is cut off or an answer is lost. While Hermes stays open, such a try is the same request, and the wallet pays for it once.
+- Sets one answer limit for every chat request: 4,096 tokens, or your own `model.max_tokens` when it is lower. Hermes's helper requests, such as chat titles, keep Hermes's own lower limit. Hermes asks again when a tool call is cut off or an answer is lost. While Hermes stays open, such a try is the same request, and the wallet pays for it once.
 - An answer in words that is cut off at the limit is different: Hermes asks the model to go on, up to three times, and each part is a new paid request.
 - `/retry` within 10 minutes, while Hermes stays open, sends the same request, so the wallet gives the same answer again and pays nothing. For a new answer, change your words. After a restart of Hermes, a retry can be a new paid request.
 - Tells Hermes that a chat fits 65,536 tokens, so Hermes shortens a long chat early (by default at about half of that). The wallet takes requests of at most 1 MB, and the price follows the size.

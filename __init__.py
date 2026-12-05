@@ -244,8 +244,11 @@ class ShinjukuProfile(ProviderProfile):
         return _read_models(_wallet_url(base_url) or DEFAULT_BASE_URL, api_key or _secret("SHINJUKU_API_KEY"), timeout) or None
 
     def get_max_tokens(self, model: str | None) -> int | None:
+        # Hermes uses this only when the request names no limit of its own (agent/transports/chat_completions.py
+        # _apply_max_tokens, Hermes 0.23.6), so a lower limit that Hermes asks for is never raised.
         row = _row(model)
-        return min(MAX_TOKENS, row["max_output"]) if row and row["max_output"] else MAX_TOKENS
+        most = min(MAX_TOKENS, row["max_output"]) if row and row["max_output"] else MAX_TOKENS
+        return min(most, _user_limit() or most)
 
     def get_model_context_length(self, model: str) -> int | None:
         row = _row(model)
@@ -265,7 +268,9 @@ class ShinjukuProfile(ProviderProfile):
         word = None
         if row and row["efforts"]:
             word = _effort(row["efforts"], str(config.get("effort") or "").strip().lower(), config.get("enabled") is False)
-        return {}, {"max_tokens": min(self.get_max_tokens(model) or MAX_TOKENS, _user_limit() or MAX_TOKENS), **({"reasoning_effort": word} if word else {})}
+        # No max_tokens here: Hermes applies this dict after its own limit (auxiliary_client.py line 6517), so a
+        # max_tokens here replaced a lower one, for example the 512 of a chat title (developer check, 2026-12-05).
+        return {}, ({"reasoning_effort": word} if word else {})
 
     def missing_credentials_hint(self) -> str | None:
         return f"To get the key of your wallet's private AI address, {START_STEP}; then run hermes auth add shinjuku."
@@ -416,6 +421,9 @@ shinjuku = ShinjukuProfile(
     auth_type="api_key",
     model_setup_flow=_model_setup,
     strict_client=True,  # an error of create_client ends the request: Hermes must not go on without its check
+    # Helper requests (chat titles, summaries) send the limit that Hermes asks for; with none, the wallet uses the
+    # model's own default (agent/auxiliary_client.py _forwards_max_tokens, Hermes 0.23.6).
+    forwards_max_tokens=True,
 )
 
 register_provider(shinjuku)
