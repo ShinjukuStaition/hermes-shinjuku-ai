@@ -124,7 +124,11 @@ ANSWER_READ_MAX = 8 * 1024 * 1024  # a longer answer is not read for its end, so
 # two or more; a second /retry of the same message in those 10 minutes shows the first /retry's answer again.
 SCRATCHPAD_OPEN, SCRATCHPAD_CLOSE = "<REASONING_SCRATCHPAD>", "</REASONING_SCRATCHPAD>"
 _finished: OrderedDict[str, float] = OrderedDict()  # request digest -> when its whole, finished keyless answer was read
-_retry_keys: dict[str, str] = {}  # request digest -> the key of a /retry whose answer is not finished yet
+# request digest -> (the key of a /retry whose answer is not finished yet, when it was made). It ends after the
+# wallet's 10 minutes: the wallet then keeps no answer for it (an answer lost in flight, an address restart), and a
+# key kept longer would bring the wallet's "answer not kept" words back at every /retry (a read of the wallet's code,
+# 2026-12-05).
+_retry_keys: dict[str, tuple[str, float]] = {}
 _spent: OrderedDict[str, tuple[str, float]] = OrderedDict()  # request digest -> (its one key, when its answer was read)
 
 
@@ -149,6 +153,8 @@ def _forget_old(now: float) -> None:
         _finished.popitem(last=False)
     while _spent and now - next(iter(_spent.values()))[1] > WALLET_KEEPS_S:
         _spent.popitem(last=False)
+    for digest in [d for d, (_key, made) in _retry_keys.items() if now - made > WALLET_KEEPS_S]:
+        del _retry_keys[digest]
 
 
 def _answer_finished(digest: str, key: str | None) -> None:
@@ -165,7 +171,7 @@ def _answer_finished(digest: str, key: str | None) -> None:
             _finished.move_to_end(digest)
             while len(_finished) > FINISHED_KEEP:
                 _finished.popitem(last=False)
-        elif _retry_keys.get(digest) == key:
+        elif digest in _retry_keys and _retry_keys[digest][0] == key:
             del _retry_keys[digest]
             _finished.pop(digest, None)
             _spent[digest] = (key, now)
@@ -181,10 +187,10 @@ def _retry_key(digest: str) -> str | None:
         _forget_old(now)
         if digest in _spent:
             return _spent[digest][0]
-        key = _retry_keys.get(digest)
+        key = _retry_keys[digest][0] if digest in _retry_keys else None
         if key is None and digest in _finished:
             key = secrets.token_hex(16)  # 32 hex characters: matches the wallet's ^[A-Za-z0-9_-]{1,64}$
-            _retry_keys[digest] = key
+            _retry_keys[digest] = (key, now)
             del _finished[digest]
         return key
 
