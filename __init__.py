@@ -580,9 +580,15 @@ KEY_TRIES = 3
 OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen", "video_gen", "tts", "connections")
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
 # "video analysis" and "connected apps" are this plugin's words).
-# What a first question in a new Hermes chat cost, from the README's step 5 table (5 December 2026, free chat title):
-# the one measured price. The menu shows it after the model's short name.
-PRICE_NOTES = {"deepseek-v4-1-flash-private": "about 0.006 USDC a question"}
+# What a first question in a new Hermes chat costs with the free chat title, from the README's step 5 table
+# (5 December 2026): DeepSeek's was measured, the others are worked out from Shinjuku's rates that day. The menu shows
+# it after each model's name. The wallet's own quote is not used here: it prices a short question without Hermes's
+# tools and instructions, so it is several times lower than a question in Hermes.
+PRICE_NOTES = {"deepseek-v4-1-flash-private": "measured 0.006 USDC a question",
+               "ling-3-1-flash-private": "estimated 0.015 USDC a question",
+               "hy4-private": "estimated 0.025 USDC a question",
+               "ergo-private": "estimated 0.054 USDC a question",
+               "kimi-k31-pro-private": "estimated 0.086 USDC a question"}
 OUTSIDE_WORDS = {"web": "web search and page reads", "browser": "browser automation", "x_search": "X (Twitter) search",
                  "vision": "image analysis", "video": "video analysis", "image_gen": "image generation",
                  "video_gen": "video generation", "tts": "text-to-speech", "connections": "connected apps"}
@@ -625,7 +631,8 @@ def _ask_about_outside_tools() -> None:
     # Hermes's menu hides what was printed before it, so the question's own text names what a yes turns off; Hermes
     # splits the text at its line ends (curses_radiolist, Hermes 0.23.6), and _wrapped puts them at word ends.
     said = ("A yes turns off: " + ", ".join(OUTSIDE_WORDS.get(name, name) for name in new)
-            + ". They send your words or links to other companies. The terminal and the Python tool stay on.")
+            + ". They send your words or links to other companies. The terminal and the Python tool stay on, and what"
+            " they send over the network is not private.")
     if not prompt_yes_no("Turn off Hermes's web search and other outside tools in this profile?", default=False,
                          description=_wrapped(said)):
         _say("No tools were turned off.")
@@ -735,11 +742,11 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     notes = {m: row["name"] for m in models if (row := _row(m)) and row.get("name") and row["name"] != m}
     for m, price in PRICE_NOTES.items():
         if m in models:
-            notes[m] = f"{(_row(m) or {}).get('short') or notes.get(m) or m}, {price}"
+            notes[m] = f"{notes.get(m) or m}, {price}"
     # The title is one row of Hermes's menu, cut at the window's edge, so it stays under 80 characters. Choosing saves
     # the model and Hermes then signs out the login of another active provider (persist_model_selection, Hermes 0.23.6).
     model = prompt_model_selection(models, current_model=current_model, notes=notes or None,
-                                   title="Select default model (prices: README step 5; this signs out other logins):")
+                                   title="Select default model (this signs out another provider's login):")
     if not model:
         _say("Nothing was changed.")
         return

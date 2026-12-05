@@ -63,8 +63,8 @@ If Hermes is not installed yet, install it with the line on its own page. Its in
    ```
 
    Pick "Private models, paid in USDC by your own Shinjuku wallet on this computer", then a model. The list shows each
-   model's name, and DeepSeek's price; its title says that the other prices are here and that this step signs out
-   the login of another provider that was active. The prices below are about what a short first question in a new Hermes chat cost on
+   model's name and the price of a first question in a new chat: measured for DeepSeek, estimated for the others (the
+   table below). Its title says that this step signs out the login of another provider that was active. The prices below are about what a short first question in a new Hermes chat cost on
    5 December 2026, paid from the balance: the DeepSeek price was measured, the others are worked out from Shinjuku's
    rates that day. A question in Hermes costs more than the same question in the wallet's own chat, because Hermes
    sends its list of tools and its instructions with each question.
