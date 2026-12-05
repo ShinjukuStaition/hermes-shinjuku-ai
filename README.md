@@ -1,5 +1,11 @@
 # Shinjuku private AI for Hermes Agent
 
+![Shinjuku: private AI models in Hermes](docs/hermes-ai-card.png)
+
+Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this computer: no account and no card. One question on DeepSeek cost 0.006 USDC in our test; the price of each model is in step 5. For Linux and Hermes Agent 0.23.6 or newer.
+
+![hermes model shows the private models by name](docs/screenshots/2-model-list.png)
+
 **What leaves your computer.** Hermes sends your prompts, tool definitions, tool results and `SHINJUKU_API_KEY` to the Shinjuku wallet on this computer (`127.0.0.1:11402`). Hermes holds the key and makes the requests; the plugin sets the address and refuses in the states it can see. It cannot stop every way that Hermes's own settings can send them elsewhere: see "Where the key and your words can go" below. The wallet sends each request, without that key, to Shinjuku's server, which asks the AI service Lyber. Shinjuku's server and Lyber read each question while they answer it; this is not end-to-end encryption. With Tor on in the wallet (the default), Shinjuku's server does not see your IP address. With Tor off it sees it, and keeps no log of it. Other Hermes features leave this path. Web search and page reads go to Exa, Parallel, Firecrawl or Keenable with your words or the link, and they see your IP address. So do links you type in the desktop app, browser tools, and network commands in the terminal, each to its own service. **Each request is paid in USDC from your own wallet, with no question before it.** That includes tool steps, chat titles, sub-agents and scheduled jobs, which can run with nobody at the computer. The wallet can pay from an AI credit (beta): it first moves USDC from your balance into a credit that Shinjuku holds for you (see Costs below).
 
 Adds the model provider `shinjuku` to [Hermes Agent](https://github.com/NousResearch/hermes-agent). It registers the provider and adds its own step to `hermes model`. It starts no program, and it changes settings only in that step.
