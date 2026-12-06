@@ -18,7 +18,7 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
 
 The Hermes catalog page shows `hermes plugins install shinjuku-ai` first. Do steps 1 to 3 first: the plugin's install asks for the key that step 3 gives.
 
-If Hermes is not installed yet, install it with the line on its own page. At the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from Claude Code or Codex CLI?" (on a computer with Claude Code or Codex CLI) or "How do you want to power Hermes?". Do not press Enter there: on Windows, the first choice of "How do you want to power Hermes?" opens a Nous Portal sign-in page in your browser. After Ctrl+C, Hermes says "Setup cancelled" or "No model is set up yet", and Hermes is installed. If Hermes then asks "Help improve Hermes?", press Enter. Step 5 below sets a private model.
+If Hermes is not installed yet, install it with the line on its own page. At the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from Claude Code or Codex CLI?" (on a computer with Claude Code or Codex CLI) or "How do you want to power Hermes?". Do not press Enter there: when the first choice of "How do you want to power Hermes?" is "Sign in to Nous Portal", Enter opens its sign-in page in your browser. After Ctrl+C, Hermes says "Setup cancelled" or "No model is set up yet", and Hermes is installed. If Hermes then asks "Help improve Hermes?", press Enter. Step 5 below sets a private model.
 
 1. Install the Shinjuku wallet once. In a terminal, copy the line for your system.
 
