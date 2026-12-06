@@ -9,6 +9,7 @@ turns off.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -87,37 +88,52 @@ def _secret(name: str) -> str | None:
         return None
 
 
-# Paid once per message. The wallet answers a request it saw in the last 10 minutes with the answer it already gave,
-# for free (wallet inference/serve.mjs): by the request's Idempotency-Key, or, with no key, by a key it makes from the
-# body (without stream and stream_options). With no key of ours, a new chat's first question that repeats an earlier
-# one within 10 minutes met the earlier key: the earlier answer came back, or, after a restart of the wallet's address,
-# a refusal as a resend (a live run, 2026-12-06 01:42Z). The rule (2026-12-06):
-# - Hermes 0.23.6 marks the FIRST payload of each user turn: agent/turn_context.py:1314 sets the turn flag for every
-#   user message (a /retry too: hermes_cli/cli_loops_mixin.py _cmd_retry and gateway_chat_commands.py _retry send the
-#   last message again as a new message), and agent/turn_api_request.py:45-60 hands it to request_headers() with
-#   user_initiated=True once, on the first build of that turn's first call. Each try of Hermes's retry loop builds the
-#   request again (agent/conversation_loop.py _run_api_retry_loop -> build_api_request), so its later tries, its
-#   tool-loop follow-ups and its own resends of an unusable answer carry no mark.
-# - A marked request gets a new random key: a new paid answer for each message the user sends.
-# - A request with no mark whose body matches a marked one of the last 10 minutes gets that key again: Hermes's own
-#   tries (an error, a dropped connection, a cut answer asked again with the same limit, an empty or unusable answer)
-#   reach the wallet as the same request, and it finishes or replays its one payment.
-# - Any other request goes with no key (a tool-loop follow-up, a chat title): the wallet's own key, the safe side.
-# - One exception for a marked request: after a streamed request fails with a 5xx and no text, Hermes sends one
-#   non-streaming "unmask probe" built from a copy of that request's settings, the mark included
-#   (agent/chat_completion_helpers.py, probe_kwargs, one per 60 s). That probe keeps the key of the same body when that
-#   key's last send ended with a 5xx or no answer less than PROBE_S ago, so a payment made before the failure is not
-#   made twice (a live run, 2026-12-06 02:29Z: the probe had a second key).
-# The key comes from the system's random source, never from the body, because the wallet writes it in its log. The
-# digest of a body (its address, key and body) and its key are kept in memory only.
+# Paid once per request of a message. The wallet answers a request again for free, for 10 minutes, by its
+# Idempotency-Key, or, with no key, by a key it makes from the body (wallet inference/serve.mjs). These are two payment
+# identities: a request that loses its explicit key does not find the first payment and can pay again. The rule
+# (2026-12-06, after a live run and a review):
+# - The chat. Hermes 0.23.6 passes the chat's session_id to build_api_kwargs_extras (agent/transports/chat_completions.py
+#   _build_kwargs_from_profile, from chat_completion_helpers.py: session_id=agent.session_id). A new chat (/new) and a
+#   sub-agent have their own. The plugin puts an HMAC of it, under a secret of this process, into the header CHAT_HEADER;
+#   the transport removes it, so it never leaves this computer. Helper requests (chat titles,
+#   agent/auxiliary_client.py) pass no session_id: they get no chat id and no key (the wallet's own body key).
+# - The turn. Hermes marks the first payload of each user message (agent/turn_context.py:1314 sets the flag;
+#   agent/turn_api_request.py:45-60 hands it to request_headers() once). A /retry is a new message too
+#   (hermes_cli/cli_loops_mixin.py _cmd_retry, gateway_chat_commands.py _retry). A marked request starts a new random
+#   turn key for its chat.
+# - The key of every request of a chat is an HMAC of the chat's turn key and the request's body digest: the same request
+#   of the same turn has the same key (Hermes's own tries: the retry loop, a client rebuild, the recovery waits, the
+#   empty-answer and tool-JSON resends), a request with another body (a tool follow-up, a continuation) has its own,
+#   and the same body in a later turn has a new one.
+# - Marked copies. Hermes copies the first request's settings, the mark included, for the stream reconnects inside one
+#   call (a timeout, a connection or read error also after the 2xx headers, an empty stream, a refused stream_options, a
+#   drop in a tool call: agent/chat_completion_helpers.py _retry_after_drop) and for the non-streaming probe after a
+#   stream 5xx (probe_kwargs). A marked request of a chat whose same body's answer did not come whole keeps that key and
+#   that turn. Whole means a 2xx answer read to its end ("data: [DONE]", or a whole JSON body), or the wallet's 409
+#   "answer not kept"; another error status, an exception while reading and the caller's own close (Ctrl+C) are not
+#   whole. So the same message again in the same
+#   chat after a stopped or failed answer gets that request's answer, or finishes its one payment.
+# - An unmarked request of a chat with no live turn key (its 10 minutes passed in a long tool run, or it was evicted)
+#   starts a new turn key at that moment, so its own retries are still one payment.
+# - Entries live WALLET_KEEPS_S from their last use; when full, the least recently used goes first.
+# Keys come from the system's random source and HMACs; no content is on the wire. All of it is in memory only.
 KEY_HEADER = "Idempotency-Key"
 NEW_TURN_HEADER = "X-Shinjuku-New-Turn"  # the mark (request_headers); removed before the request leaves
+CHAT_HEADER = "X-Shinjuku-Chat"  # the chat id (build_api_kwargs_extras); removed before the request leaves
 CHAT_PATH = "/chat/completions"
 WALLET_KEEPS_S = 600.0  # the wallet answers a key again for free for 10 minutes
-KEYS_KEEP = 4096  # marked bodies remembered at most
-PROBE_S = 60.0  # Hermes's probe window (_STREAM_5XX_PROBE_WINDOW_S)
-# request digest -> [its key, when it was made, when its last send failed (a 5xx or no answer) or None]
-_turn_keys: OrderedDict[str, list] = OrderedDict()
+KEYS_KEEP = 4096  # requests remembered at most
+CHATS_KEEP = 1024  # chats remembered at most
+_SECRET = secrets.token_bytes(32)  # this process's secret for the chat id and the keys
+_turns: OrderedDict[str, list] = OrderedDict()  # chat id -> [turn key (bytes), last use]
+_sent: OrderedDict[tuple, list] = OrderedDict()  # (chat id, digest) -> [key, turn key, whole, last use]
+
+
+def _chat_id(session_id: Any) -> str | None:
+    """The chat id of a Hermes session: an HMAC under this process's secret, so the session id itself is not kept."""
+    if not session_id:
+        return None
+    return hmac.new(_SECRET, str(session_id).encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _request_digest(request: Any) -> str | None:
@@ -135,33 +151,75 @@ def _request_digest(request: Any) -> str | None:
     return hashlib.sha256(json.dumps([where, body], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _turn_key(digest: str | None, marked: bool) -> str | None:
-    """The key for a request: a new one for a marked request, the kept one for an unmarked request with the same body
-    in the last 10 minutes, else None. A marked request whose body cannot be read still gets a new key."""
+def _forget_old(now: float) -> None:
+    """Drops entries not used for WALLET_KEEPS_S; called with _lock held. Both maps are kept in order of last use."""
+    while _turns and now - next(iter(_turns.values()))[1] > WALLET_KEEPS_S:
+        _turns.popitem(last=False)
+    while _sent and now - next(iter(_sent.values()))[3] > WALLET_KEEPS_S:
+        _sent.popitem(last=False)
+
+
+def _request_key(chat: str | None, digest: str | None, marked: bool) -> str | None:
+    """The key of a chat request (the rule above), or None for a request with no chat id and no mark."""
     now = time.monotonic()
     with _lock:
-        while _turn_keys and now - next(iter(_turn_keys.values()))[1] > WALLET_KEEPS_S:
-            _turn_keys.popitem(last=False)
-        if marked:
-            kept = _turn_keys.get(digest) if digest is not None else None
-            if kept is not None and kept[2] is not None and now - kept[2] < PROBE_S:
-                return kept[0]  # Hermes's unmask probe of a send that just failed
-            key = secrets.token_hex(16)  # 32 hex characters: matches the wallet's ^[A-Za-z0-9_-]{1,64}$
-            if digest is not None:
-                _turn_keys.pop(digest, None)
-                _turn_keys[digest] = [key, now, None]
-                while len(_turn_keys) > KEYS_KEEP:
-                    _turn_keys.popitem(last=False)
-            return key
-        return _turn_keys[digest][0] if digest is not None and digest in _turn_keys else None
+        _forget_old(now)
+        if chat is None or digest is None:
+            # No chat id: a helper request goes keyless. A marked request without one (not seen in Hermes 0.23.6)
+            # still gets a key of its own.
+            return secrets.token_hex(16) if marked else None
+        kept = _sent.get((chat, digest))
+        if marked and kept is not None and not kept[2]:
+            turn = kept[1]  # a copy of a request whose answer did not come whole: its key and its turn
+        elif marked or chat not in _turns:
+            turn = secrets.token_bytes(32)  # a new message, or a chat whose turn key is gone
+        else:
+            turn = _turns[chat][0]
+        _turns.pop(chat, None)
+        _turns[chat] = [turn, now]
+        while len(_turns) > CHATS_KEEP:
+            _turns.popitem(last=False)
+        key = hmac.new(turn, digest.encode(), hashlib.sha256).hexdigest()[:32]  # matches ^[A-Za-z0-9_-]{1,64}$
+        whole = bool(kept is not None and kept[0] == key and kept[2])
+        _sent.pop((chat, digest), None)
+        _sent[(chat, digest)] = [key, turn, whole, now]
+        while len(_sent) > KEYS_KEEP:
+            _sent.popitem(last=False)
+        return key
 
 
-def _send_ended(digest: str | None, key: str, failed: bool) -> None:
-    """Notes how the last send with *key* ended: failed (a 5xx or no answer) or answered."""
+def _answer_whole(chat: str, digest: str, key: str) -> None:
+    """Notes that the answer of the request sent with *key* came whole."""
     with _lock:
-        kept = _turn_keys.get(digest) if digest is not None else None
+        kept = _sent.get((chat, digest))
         if kept is not None and kept[0] == key:
-            kept[2] = time.monotonic() if failed else None
+            kept[2] = True
+
+
+class _WholeWatch(httpx.SyncByteStream):
+    """Passes a 2xx answer through unchanged and notes when it was read whole: its "data: [DONE]" line (SSE), or the
+    end of a JSON body. An exception while reading and the caller's own close leave it not whole."""
+
+    def __init__(self, stream: Any, chat: str, digest: str, key: str, sse: bool) -> None:
+        self._stream, self._chat, self._digest, self._key, self._sse = stream, chat, digest, key, sse
+        self._tail = b""
+        self._done = False
+
+    def __iter__(self):
+        for chunk in self._stream:
+            if self._sse and not self._done:
+                seen = self._tail + chunk
+                if b"data: [DONE]" in seen:
+                    self._done = True
+                    _answer_whole(self._chat, self._digest, self._key)
+                self._tail = seen[-16:]
+            yield chunk
+        if not self._sse and not self._done:
+            self._done = True
+            _answer_whole(self._chat, self._digest, self._key)
+
+    def close(self) -> None:
+        self._stream.close()
 
 
 class _TurnKeyTransport(httpx.BaseTransport):
@@ -172,24 +230,29 @@ class _TurnKeyTransport(httpx.BaseTransport):
 
     def handle_request(self, request: Any) -> Any:
         marked = request.headers.pop(NEW_TURN_HEADER, None) is not None
+        chat = request.headers.pop(CHAT_HEADER, None) or None
         url = request.url.copy_with(query=None)
         path = url.raw_path.decode("ascii", "replace")
-        if (request.method == "POST" and path.endswith(CHAT_PATH)
+        if not (request.method == "POST" and path.endswith(CHAT_PATH)
                 and _wallet_url(str(url)[: -len(CHAT_PATH)]) is not None):
-            # Only this plugin sets the key: an outside key would decide the wallet's answer by itself.
-            request.headers.pop(KEY_HEADER, None)
-            digest = _request_digest(request)
-            key = _turn_key(digest, marked)
-            if key is not None:
-                request.headers[KEY_HEADER] = key
-                try:
-                    response = self._inner.handle_request(request)
-                except Exception:
-                    _send_ended(digest, key, failed=True)
-                    raise
-                _send_ended(digest, key, failed=response.status_code >= 500)
-                return response
-        return self._inner.handle_request(request)
+            return self._inner.handle_request(request)
+        # Only this plugin sets the key: an outside key would decide the wallet's answer by itself. The answer comes
+        # uncompressed, so _WholeWatch reads what Hermes reads.
+        request.headers.pop(KEY_HEADER, None)
+        request.headers["Accept-Encoding"] = "identity"
+        digest = _request_digest(request)
+        key = _request_key(chat, digest, marked)
+        if key is not None:
+            request.headers[KEY_HEADER] = key
+        response = self._inner.handle_request(request)
+        if key is not None and chat is not None and digest is not None and response.status_code == 409:
+            # The wallet's "answer not kept" (p03_resource_payment_answer_not_kept): its last word on this key, which
+            # tells the user to send the message again; that send must be a new request with a new key.
+            _answer_whole(chat, digest, key)
+        if key is not None and chat is not None and digest is not None and 200 <= response.status_code < 300:
+            sse = "text/event-stream" in str(response.headers.get("content-type") or "").lower()
+            response.stream = _WholeWatch(response.stream, chat, digest, key, sse)
+        return response
 
     def close(self) -> None:
         self._inner.close()
@@ -407,6 +470,11 @@ class ShinjukuProfile(ProviderProfile):
         # max_tokens here would replace the 512 of a title (developer check, 2026-12-05).
         if "session_id" in context:
             extras["max_tokens"] = self.get_max_tokens(model) or MAX_TOKENS
+        # The chat id for the key rule (CHAT_HEADER); the transport removes it before the request leaves. Hermes adds its
+        # own per-request headers to these (agent/turn_api_request.py _set_extra_header), and its marked copies keep them.
+        chat = _chat_id(context.get("session_id"))
+        if chat is not None and _wallet_url(context.get("base_url")) is not None:
+            extras["extra_headers"] = {CHAT_HEADER: chat}
         return {}, extras
 
     def request_headers(self, *, base_url: str, model: str = "", user_initiated: bool = False) -> dict[str, str]:
