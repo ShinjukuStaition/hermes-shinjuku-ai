@@ -418,6 +418,8 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
                 "max_output": _positive_int(row.get("max_output_tokens")),
                 "context": _positive_int(row.get("context_length")),
                 "name": row["name"].strip() if isinstance(row.get("name"), str) else "",
+                "price": _price_atomic(row.get("pricing")),
+                "zdr": row["zdr"].strip().lower() if isinstance(row.get("zdr"), str) else "",
             }
     except Exception as exc:  # noqa: BLE001 - no list now: the kept one stays
         logger.debug("shinjuku-ai: the model list was not read: %s", type(exc).__name__)
@@ -432,6 +434,22 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
     with _lock:
         _rows, _read_at, _tried_at, _key_refused, _address_down = rows, time.monotonic(), time.monotonic(), False, False
     return list(rows)
+
+
+def _price_atomic(pricing: Any) -> int | None:
+    """The wallet's quote for a short question, in USDC millionths (the address's pricing.quoted_price_atomic)."""
+    value = pricing.get("quoted_price_atomic") if isinstance(pricing, dict) else None
+    return int(value) if isinstance(value, str) and value.isdigit() and len(value) <= 18 else None
+
+
+def _usdc(atomic: int) -> str:
+    """USDC millionths with two significant digits, as the wallet's own short price words round them ("0.0017")."""
+    if atomic <= 0:
+        return "0"
+    step = 10 ** max(len(str(atomic)) - 2, 0)
+    rounded = (atomic + step // 2) // step * step
+    whole, part = divmod(rounded, 1_000_000)
+    return f"{whole}.{part:06d}".rstrip("0").rstrip(".")
 
 
 def _row(model: str | None) -> dict | None:
@@ -573,15 +591,14 @@ _down_hint_at: float | None = None
 OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen", "video_gen", "tts", "connections")
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
 # "video analysis" and "connected apps" are this plugin's words).
-# What a first question in a new Hermes chat costs with the free chat title, from the README's step 5 table
-# (5 December 2026): DeepSeek's was measured, the others are worked out from Shinjuku's rates that day. The menu shows
-# it after each model's name. The wallet's own quote is not used here: it prices a short question without Hermes's
-# tools and instructions, so it is several times lower than a question in Hermes.
-PRICE_NOTES = {"deepseek-v4-1-flash-private": "measured 0.006 USDC a question",
-               "ling-3-1-flash-private": "estimated 0.015 USDC a question",
-               "hy4-private": "estimated 0.025 USDC a question",
-               "ergo-private": "estimated 0.054 USDC a question",
-               "kimi-k31-pro-private": "estimated 0.086 USDC a question"}
+# What a first question in a new Hermes chat cost with the free chat title, measured from the balance (README step 5
+# table). The menu shows it after the model's name. Every other model shows the wallet's own quote for a short question
+# (the address's pricing), with the words that a question in Hermes costs more: Hermes sends its tools and instructions
+# with each question (DeepSeek on 5 December 2026: quote 0.0017 USDC, measured in Hermes 0.006 USDC).
+MEASURED = {"deepseek-v4-1-flash-private": "measured 0.006 USDC a question in Hermes"}
+# Lyber's ZDR (zero data retention) state as the address gives it, in plain words. Any other state, "unknown" too, is
+# said as "ZDR unknown", so the user sees it before the pick.
+ZDR_WORDS = {"zdr": "ZDR per Lyber", "coming_soon": "ZDR coming soon", "not_zdr": "no ZDR stated"}
 OUTSIDE_WORDS = {"web": "web search and page reads", "browser": "browser automation", "x_search": "X (Twitter) search",
                  "vision": "image analysis", "video": "video analysis", "image_gen": "image generation",
                  "video_gen": "video generation", "tts": "text-to-speech", "connections": "connected apps"}
@@ -731,11 +748,16 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
                   "model again. If it fails again, type shinjuku in a terminal and press i: if it asks to start the private AI "
                   "address, answer y; if it asks to stop it, press Enter to keep it running.")
         return
-    # Hermes shows each note after the model's id: the wallet's plain name of the model ("DeepSeek (V4.1 Flash)").
-    notes = {m: row["name"] for m in models if (row := _row(m)) and row.get("name") and row["name"] != m}
-    for m, price in PRICE_NOTES.items():
-        if m in models:
-            notes[m] = f"{notes.get(m) or m}, {price}"
+    # Hermes shows each note after the model's id: the wallet's plain name of the model ("DeepSeek (V4.1 Flash)"), its
+    # price and its ZDR state.
+    notes = {}
+    for m in models:
+        row = _row(m) or {}
+        price = MEASURED.get(m) or (f"about {_usdc(row['price'])} USDC a short question, more in Hermes"
+                                    if row.get("price") is not None else "price not given by your wallet")
+        zdr = ZDR_WORDS.get(row.get("zdr") or "", "ZDR unknown")
+        name = row.get("name") if row.get("name") and row.get("name") != m else ""
+        notes[m] = ", ".join(part for part in (name, price, zdr) if part)
     # The title is one row of Hermes's menu, cut at the window's edge, so it stays under 80 characters. Choosing saves
     # the model and Hermes then signs out the login of another active provider (persist_model_selection, Hermes 0.23.6).
     model = prompt_model_selection(models, current_model=current_model, notes=notes or None,

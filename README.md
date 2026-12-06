@@ -74,8 +74,10 @@ If Hermes is not installed yet, install it with the line on its own page. At the
    ```
 
    Pick "Private models, paid in USDC by your own Shinjuku wallet on this computer", then a model. The list shows each
-   model's name and the price of a first question in a new chat: measured for DeepSeek, estimated for the others (the
-   table below). Its title says that this step signs out the login of another provider that was active. The prices below are about what a short first question in a new Hermes chat cost on
+   model's name, its price and its ZDR state. For DeepSeek the price is the one measured for a first question in a new
+   Hermes chat. For every other model it is your wallet's own price for a short question, with the words "more in
+   Hermes": a first question in Hermes costs more (the table below). The ZDR state is Lyber's word on zero data
+   retention for that model; "ZDR unknown" means that Lyber states none. Its title says that this step signs out the login of another provider that was active. The prices below are about what a short first question in a new Hermes chat cost on
    5 December 2026, paid from the balance: the DeepSeek price was measured, the others are worked out from Shinjuku's
    rates that day. A question in Hermes costs more than the same question in the wallet's own chat, because Hermes
    sends its list of tools and its instructions with each question.
