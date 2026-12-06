@@ -87,51 +87,30 @@ def _secret(name: str) -> str | None:
         return None
 
 
-# /retry. Hermes's /retry sends the same request again, and the wallet answers a request it saw in the last 10 minutes
-# with the answer it already gave, for free (its key for a request without an Idempotency-Key is made from the request
-# body without stream and stream_options; wallet inference/serve.mjs). So /retry showed the old answer. The rule below
-# (the rule, 2026-12-05, on the wallet's own behavior) gives /retry a new paid answer:
-# - A request goes out with NO Idempotency-Key, so the wallet's own key keeps working across restarts of Hermes and of
-#   the wallet's address: a resend after an error, a dropped connection or an answer cut at its length limit is the same
-#   request, and the wallet finishes or replays its one payment. An explicit key turns the wallet's own key off, so this
-#   plugin removes any key that it did not set.
-# - Only when THIS process read a whole, finished answer for the same body to the same wallet with the same key (the
-#   strict test in _AnswerWatch: every doubt is "not finished") does the next request with that body get a fresh random
-#   key: that is a /retry. "Not finished" is always the safe side: no key, the wallet's own key answers, and the worst
-#   result is the old answer for free, never a second payment. The key
-#   comes from the system's random source, never from the body, because the wallet writes it in its log and status file.
-#   The /retry's own resends (an error, a drop, a cut) keep that key, in memory only.
-# - An empty finished answer (no text but spaces, no named tool call) does not count: Hermes may send that request again
-#   by itself, and that resend must not pay.
-# - Hermes gives no sign of a /retry: a request with the same body (for example the same first question in a new chat
-#   with the same messages, within 10 minutes of a whole answer) is also a new paid answer.
-# Limits: right after Hermes starts again, this memory is empty (finished answers and open /retry keys), so a repeat
-# shows the first answer for free while the wallet keeps it (up to 10 minutes after the first ask), also when a paid
-# /retry answer came after it; a Hermes restart in the middle of a /retry's answer shows the first answer again, and that
-# one paid answer is not shown. A compressed answer, an answer over 8 MB and anything this reader does not know count as
-# not finished, so a /retry after them shows the old answer for free.
+# Paid once per message. The wallet answers a request it saw in the last 10 minutes with the answer it already gave,
+# for free (wallet inference/serve.mjs): by the request's Idempotency-Key, or, with no key, by a key it makes from the
+# body (without stream and stream_options). With no key of ours, a new chat's first question that repeats an earlier
+# one within 10 minutes met the earlier key: the earlier answer came back, or, after a restart of the wallet's address,
+# a refusal as a resend (a live run, 2026-12-06 01:42Z). The rule (2026-12-06):
+# - Hermes 0.23.6 marks the FIRST payload of each user turn: agent/turn_context.py:1314 sets the turn flag for every
+#   user message (a /retry too: hermes_cli/cli_loops_mixin.py _cmd_retry and gateway_chat_commands.py _retry send the
+#   last message again as a new message), and agent/turn_api_request.py:45-60 hands it to request_headers() with
+#   user_initiated=True once, on the first build of that turn's first call. Each try of Hermes's retry loop builds the
+#   request again (agent/conversation_loop.py _run_api_retry_loop -> build_api_request), so its later tries, its
+#   tool-loop follow-ups and its own resends of an unusable answer carry no mark.
+# - A marked request gets a new random key: a new paid answer for each message the user sends.
+# - A request with no mark whose body matches a marked one of the last 10 minutes gets that key again: Hermes's own
+#   tries (an error, a dropped connection, a cut answer asked again with the same limit, an empty or unusable answer)
+#   reach the wallet as the same request, and it finishes or replays its one payment.
+# - Any other request goes with no key (a tool-loop follow-up, a chat title): the wallet's own key, the safe side.
+# The key comes from the system's random source, never from the body, because the wallet writes it in its log. The
+# digest of a body (its address, key and body) and its key are kept in memory only.
 KEY_HEADER = "Idempotency-Key"
+NEW_TURN_HEADER = "X-Shinjuku-New-Turn"  # the mark (request_headers); removed before the request leaves
 CHAT_PATH = "/chat/completions"
-WALLET_KEEPS_S = 600.0  # the wallet answers a body again for free for 10 minutes; after that a repeat pays anyway
-FINISHED_KEEP = 4096  # bodies remembered at most (an answer is at most 4,096 tokens, so 4,096 answers in 10 minutes is far)
-ANSWER_READ_MAX = 8 * 1024 * 1024  # a longer answer is not read for its end, so it never counts as finished
-# Hermes 0.23.6 sends a request again with the same body by itself after some answers that it judges unusable; each
-# such answer counts as not finished here, so that resend carries no key (the wallet replays it, free):
-# - text with "<REASONING_SCRATCHPAD>" and no "</REASONING_SCRATCHPAD>" (agent/turn_response_intake.py, up to 2 resends);
-# - a named tool call whose arguments are not JSON (agent/turn_tool_validation.py, up to 2 resends);
-# - an empty answer, or one of only spaces (agent/turn_empty_response.py).
-# A later Hermes can add another such test. So one body gets at most ONE fresh key in the wallet's 10 minutes
-# (the bound, 2026-12-05): after that key's answer was read whole, a further send of the same body keeps that
-# key, and the wallet gives that answer again, free. An unknown resend can cost one extra payment for a message, never
-# two or more; a second /retry of the same message in those 10 minutes shows the first /retry's answer again.
-SCRATCHPAD_OPEN, SCRATCHPAD_CLOSE = "<REASONING_SCRATCHPAD>", "</REASONING_SCRATCHPAD>"
-_finished: OrderedDict[str, float] = OrderedDict()  # request digest -> when its whole, finished keyless answer was read
-# request digest -> (the key of a /retry whose answer is not finished yet, when it was made). It ends after the
-# wallet's 10 minutes: the wallet then keeps no answer for it (an answer lost in flight, an address restart), and a
-# key kept longer would bring the wallet's "answer not kept" words back at every /retry (a read of the wallet's code,
-# 2026-12-05).
-_retry_keys: dict[str, tuple[str, float]] = {}
-_spent: OrderedDict[str, tuple[str, float]] = OrderedDict()  # request digest -> (its one key, when its answer was read)
+WALLET_KEEPS_S = 600.0  # the wallet answers a key again for free for 10 minutes
+KEYS_KEEP = 4096  # marked bodies remembered at most
+_turn_keys: OrderedDict[str, tuple[str, float]] = OrderedDict()  # request digest -> (its key, when it was made)
 
 
 def _request_digest(request: Any) -> str | None:
@@ -149,209 +128,49 @@ def _request_digest(request: Any) -> str | None:
     return hashlib.sha256(json.dumps([where, body], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _forget_old(now: float) -> None:
-    """Drops what the wallet no longer answers again for free (10 minutes); called with _lock held."""
-    while _finished and now - next(iter(_finished.values())) > WALLET_KEEPS_S:
-        _finished.popitem(last=False)
-    while _spent and now - next(iter(_spent.values()))[1] > WALLET_KEEPS_S:
-        _spent.popitem(last=False)
-    for digest in [d for d, (_key, made) in _retry_keys.items() if now - made > WALLET_KEEPS_S]:
-        del _retry_keys[digest]
-
-
-def _answer_finished(digest: str, key: str | None) -> None:
-    """The whole, finished answer of a request sent with *key* (None: no key). A keyless answer makes the next send of
-    this body a /retry, unless a /retry of it is open or was already answered; the open /retry's own answer spends its
-    key. An older answer that ends late changes nothing."""
+def _turn_key(digest: str | None, marked: bool) -> str | None:
+    """The key for a request: a new one for a marked request, the kept one for an unmarked request with the same body
+    in the last 10 minutes, else None. A marked request whose body cannot be read still gets a new key."""
     now = time.monotonic()
     with _lock:
-        _forget_old(now)
-        if key is None:
-            if digest in _retry_keys or digest in _spent:
-                return
-            _finished[digest] = now
-            _finished.move_to_end(digest)
-            while len(_finished) > FINISHED_KEEP:
-                _finished.popitem(last=False)
-        elif digest in _retry_keys and _retry_keys[digest][0] == key:
-            del _retry_keys[digest]
-            _finished.pop(digest, None)
-            _spent[digest] = (key, now)
-            while len(_spent) > FINISHED_KEEP:
-                _spent.popitem(last=False)
-
-
-def _retry_key(digest: str) -> str | None:
-    """The key for a request with this digest: the spent /retry key (the bound), the open /retry's key, a fresh one after
-    a whole finished keyless answer, or None."""
-    now = time.monotonic()
-    with _lock:
-        _forget_old(now)
-        if digest in _spent:
-            return _spent[digest][0]
-        key = _retry_keys[digest][0] if digest in _retry_keys else None
-        if key is None and digest in _finished:
+        while _turn_keys and now - next(iter(_turn_keys.values()))[1] > WALLET_KEEPS_S:
+            _turn_keys.popitem(last=False)
+        if marked:
             key = secrets.token_hex(16)  # 32 hex characters: matches the wallet's ^[A-Za-z0-9_-]{1,64}$
-            _retry_keys[digest] = (key, now)
-            del _finished[digest]
-        return key
+            if digest is not None:
+                _turn_keys.pop(digest, None)
+                _turn_keys[digest] = (key, now)
+                while len(_turn_keys) > KEYS_KEEP:
+                    _turn_keys.popitem(last=False)
+            return key
+        return _turn_keys[digest][0] if digest is not None and digest in _turn_keys else None
 
 
-class _AnswerWatch(httpx.SyncByteStream):
-    """Passes a 2xx answer through unchanged and decides one thing: was it a whole, finished answer? Every doubt is "not
-    finished" (the rule, 2026-12-05): then the next request with this body carries no key, the wallet's own
-    key answers, and the worst result is the old answer for free, never a second payment. Finished is only:
-    - every byte read is clean UTF-8, and every event parses;
-    - each answer object has exactly one entry in "choices" and no "error";
-    - exactly one finish_reason is seen in the whole answer, and it is stop or tool_calls;
-    - the answer holds text that is not only spaces, or a tool call with a function name (Hermes treats anything else as
-      an empty answer and may send the request again by itself);
-    - an SSE answer: its "data: [DONE]" line comes, and nothing but line breaks follows it in what was read. The OpenAI
-      client stops reading at that line, before the stream ends, so the answer is settled there, inside the loop;
-    - a JSON answer: the whole body is read and parses."""
-
-    def __init__(self, stream: Any, digest: str, key: str | None, sse: bool) -> None:
-        self._stream, self._digest, self._key, self._sse = stream, digest, key, sse
-        self._bytes = bytearray()
-        self._settled = False
-
-    def _shape(self, answer: Any, seen: dict) -> bool:
-        """Notes one answer object; False on any shape this reader does not know."""
-        if not isinstance(answer, dict) or "error" in answer:
-            return False
-        choices = answer.get("choices")
-        if not isinstance(choices, list) or len(choices) > 1:
-            return False
-        for choice in choices:
-            if not isinstance(choice, dict):
-                return False
-            part = choice.get("delta") if self._sse else choice.get("message")
-            if part is not None and not isinstance(part, dict):
-                return False
-            part = part or {}
-            if isinstance(part.get("content"), str):
-                seen["text"] += part["content"]
-            calls = part.get("tool_calls") or []
-            if not isinstance(calls, list):
-                return False
-            for position, call in enumerate(calls):
-                if not isinstance(call, dict):
-                    return False
-                function = call.get("function") or {}
-                if not isinstance(function, dict):
-                    return False
-                # A streamed call comes in pieces under its "index"; a whole message lists each call once.
-                slot = seen["tools"].setdefault(call.get("index", position) if self._sse else position, {"name": "", "args": ""})
-                if isinstance(function.get("name"), str):
-                    slot["name"] += function["name"]
-                if isinstance(function.get("arguments"), str):
-                    slot["args"] += function["arguments"]
-                elif function.get("arguments") is not None:
-                    return False
-            if choice.get("finish_reason") is not None:
-                seen["finishes"].append(choice["finish_reason"])
-        return True
-
-    def _finished(self) -> bool:
-        """The verdict on the bytes read so far (SSE: up to [DONE]; JSON: the whole body)."""
-        try:
-            text = bytes(self._bytes).decode("utf-8")
-        except UnicodeDecodeError:
-            return False
-        seen: dict = {"text": "", "tools": {}, "finishes": []}
-        if self._sse:
-            lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-            done_at = next((i for i, line in enumerate(lines) if line.strip() == "data: [DONE]"), None)
-            if done_at is None or any(line.strip() for line in lines[done_at + 1:]):
-                return False
-            for line in lines[:done_at]:
-                if not line.strip() or line.startswith(":"):
-                    continue
-                if not line.startswith("data: "):
-                    return False  # an event field this reader does not know (event:, id:, a split data line ...)
-                try:
-                    if not self._shape(json.loads(line[6:]), seen):
-                        return False
-                except ValueError:
-                    return False
-        else:
-            try:
-                if not self._shape(json.loads(text), seen):
-                    return False
-            except ValueError:
-                return False
-        named = [tool for tool in seen["tools"].values() if tool["name"].strip()]
-        for tool in named:  # Hermes sends again by itself when a named call's arguments are not JSON
-            if tool["args"].strip():
-                try:
-                    json.loads(tool["args"])
-                except ValueError:
-                    return False
-        if SCRATCHPAD_OPEN in seen["text"] and SCRATCHPAD_CLOSE not in seen["text"]:
-            return False  # Hermes sends again by itself (agent/turn_response_intake.py)
-        usable = bool(seen["text"].strip()) or bool(named)
-        return usable and len(seen["finishes"]) == 1 and seen["finishes"][0] in ("stop", "tool_calls")
-
-    def _settle(self) -> None:
-        if self._settled:
-            return
-        self._settled = True
-        if self._finished():
-            _answer_finished(self._digest, self._key)
-
-    def __iter__(self):
-        for chunk in self._stream:
-            if not self._settled:
-                self._bytes += chunk
-                if len(self._bytes) > ANSWER_READ_MAX:
-                    self._settled = True  # too long to judge: not finished
-                    self._bytes = bytearray()
-                elif self._sse and b"data: [DONE]" in self._bytes:
-                    self._settle()
-            yield chunk
-        if not self._settled and not self._sse:
-            self._settle()  # a JSON answer read to its end
-        self._settled = True  # an SSE stream that ended without [DONE]: not finished
-
-    def close(self) -> None:
-        self._stream.close()
-
-
-class _RetryKeyTransport(httpx.BaseTransport):
-    """httpx's own transport, with the /retry rule above for chat requests to the wallet's address."""
+class _TurnKeyTransport(httpx.BaseTransport):
+    """httpx's own transport, with the rule above for chat requests to the wallet's address."""
 
     def __init__(self) -> None:
         self._inner = httpx.HTTPTransport()
 
     def handle_request(self, request: Any) -> Any:
-        digest = key = None
+        marked = request.headers.pop(NEW_TURN_HEADER, None) is not None
         url = request.url.copy_with(query=None)
         path = url.raw_path.decode("ascii", "replace")
-        to_wallet = (request.method == "POST" and path.endswith(CHAT_PATH)
-                     and _wallet_url(str(url)[: -len(CHAT_PATH)]) is not None)
-        if to_wallet:
-            # Only this plugin sets the key (an outside key would turn the wallet's own key off), and the answer comes
-            # uncompressed, so the watch below reads what Hermes reads.
+        if (request.method == "POST" and path.endswith(CHAT_PATH)
+                and _wallet_url(str(url)[: -len(CHAT_PATH)]) is not None):
+            # Only this plugin sets the key: an outside key would decide the wallet's answer by itself.
             request.headers.pop(KEY_HEADER, None)
-            request.headers["Accept-Encoding"] = "identity"
-            digest = _request_digest(request)
-            if digest is not None:
-                key = _retry_key(digest)
-                if key is not None:
-                    request.headers[KEY_HEADER] = key
-        response = self._inner.handle_request(request)
-        if (digest is not None and 200 <= response.status_code < 300 and "x-shinjuku-refused" not in response.headers
-                and response.headers.get("content-encoding", "identity").strip().lower() in ("", "identity")):
-            sse = "text/event-stream" in str(response.headers.get("content-type") or "").lower()
-            response.stream = _AnswerWatch(response.stream, digest, key, sse)
-        return response
+            key = _turn_key(_request_digest(request), marked)
+            if key is not None:
+                request.headers[KEY_HEADER] = key
+        return self._inner.handle_request(request)
 
     def close(self) -> None:
         self._inner.close()
 
 
 def _client(**client_kwargs: Any) -> Any:
-    """The standard OpenAI client, with _RetryKeyTransport and this plugin's headers. No proxy: the wallet's address is
+    """The standard OpenAI client, with _TurnKeyTransport and this plugin's headers. No proxy: the wallet's address is
     on this computer. Hermes's helper requests (chat titles) build their client here with only the key and the address
     (agent/auxiliary_client.py _api_key_profile_supplied_client, Hermes 0.23.6), so HEADERS are added here."""
     import openai
@@ -363,7 +182,7 @@ def _client(**client_kwargs: Any) -> Any:
     # Hermes's own client sets no SDK retries (its own loop sends again), so a missing value stays 0 here too.
     if not isinstance(kwargs.get("max_retries"), int):
         kwargs["max_retries"] = 0
-    kwargs["http_client"] = httpx.Client(trust_env=False, transport=_RetryKeyTransport())
+    kwargs["http_client"] = httpx.Client(trust_env=False, transport=_TurnKeyTransport())
     return openai.OpenAI(**kwargs)
 
 
@@ -522,7 +341,7 @@ class ShinjukuProfile(ProviderProfile):
         return DEFAULT_BASE_URL
 
     def create_client(self, **client_kwargs: Any) -> Any:
-        """The last check before a request, then the standard client with the /retry rule (_RetryKeyTransport)."""
+        """The last check before a request, then the standard client with the key rule (_TurnKeyTransport)."""
         _refuse_if_unsafe(client_kwargs.get("base_url"))
         return _client(**client_kwargs)
 
@@ -563,6 +382,12 @@ class ShinjukuProfile(ProviderProfile):
         if "session_id" in context:
             extras["max_tokens"] = self.get_max_tokens(model) or MAX_TOKENS
         return {}, extras
+
+    def request_headers(self, *, base_url: str, model: str = "", user_initiated: bool = False) -> dict[str, str]:
+        # The mark of a user's message (the key rule above); Hermes keeps one answer per argument set (providers/base.py
+        # request_headers), so the mark is fixed and the transport turns it into the request's key. Only for the
+        # wallet's own address.
+        return {NEW_TURN_HEADER: "1"} if user_initiated and _wallet_url(base_url) is not None else {}
 
     def missing_credentials_hint(self) -> str | None:
         return f"To get the key of your wallet's private AI address, {START_STEP}; then run hermes auth add shinjuku."
