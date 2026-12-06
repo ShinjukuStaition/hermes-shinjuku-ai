@@ -109,13 +109,15 @@ def _secret(name: str) -> str | None:
 #   call (a timeout, a connection or read error also after the 2xx headers, an empty stream, a refused stream_options, a
 #   drop in a tool call: agent/chat_completion_helpers.py _retry_after_drop) and for the non-streaming probe after a
 #   stream 5xx (probe_kwargs). A marked request of a chat whose same body's answer did not come whole keeps that key and
-#   that turn. Whole means a 2xx answer read to its end ("data: [DONE]", or a whole JSON body), or the wallet's 409
-#   "answer not kept"; another error status, an exception while reading and the caller's own close (Ctrl+C) are not
-#   whole. So the same message again in the same
-#   chat after a stopped or failed answer gets that request's answer, or finishes its one payment.
+#   that turn. Whole means a 2xx answer read to its end event (a "data: [DONE]" line), or a non-streamed body that
+#   parses as JSON, or the wallet's 409 "answer not kept"; another error status, an exception while reading and the
+#   caller's own close (Ctrl+C) are not whole. So the same message again in the same chat after a stopped or failed
+#   answer is the same request: it shows the paid answer, or is paid then if it was not paid yet, or gets the wallet's
+#   "answer not kept" words, after which the next send is a new request.
 # - An unmarked request of a chat with no live turn key (its 10 minutes passed in a long tool run, or it was evicted)
 #   starts a new turn key at that moment, so its own retries are still one payment.
-# - Entries live WALLET_KEEPS_S from their last use; when full, the least recently used goes first.
+# - Entries live WALLET_KEEPS_S from their last use (a send, or the end of its answer); when full, the least recently
+#   used goes first. A restart of Hermes starts new keys.
 # Keys come from the system's random source and HMACs; no content is on the wire. All of it is in memory only.
 KEY_HEADER = "Idempotency-Key"
 NEW_TURN_HEADER = "X-Shinjuku-New-Turn"  # the mark (request_headers); removed before the request leaves
@@ -188,37 +190,73 @@ def _request_key(chat: str | None, digest: str | None, marked: bool) -> str | No
         return key
 
 
-def _answer_whole(chat: str, digest: str, key: str) -> None:
-    """Notes that the answer of the request sent with *key* came whole."""
+def _answer_ended(chat: str, digest: str, key: str, whole: bool) -> None:
+    """Notes that the answer of the request sent with *key* ended, whole or not. Its WALLET_KEEPS_S start again here
+    too, so a long answer does not outlive its own entry."""
+    now = time.monotonic()
     with _lock:
         kept = _sent.get((chat, digest))
-        if kept is not None and kept[0] == key:
-            kept[2] = True
+        if kept is None or kept[0] != key:
+            return
+        kept[2] = kept[2] or whole
+        kept[3] = now
+        _sent.move_to_end((chat, digest))
+        if chat in _turns and _turns[chat][0] == kept[1]:
+            _turns[chat][1] = now
+            _turns.move_to_end(chat)
+
+
+SSE_END = b"\ndata: [DONE]"  # the end event: "data: [DONE]" at the start of a line
+JSON_MAX = 8 * 1024 * 1024  # a non-streamed answer longer than this is not checked, so it counts as not whole
+# The wallet's 409 for a key whose paid answer it no longer holds (p03_resource_payment_answer_not_kept; its body has
+# code null, so its words tell it: wallet pay/memoryOnly.mjs answerNotKeptWords, and the chat-app form in
+# inference/serve.mjs, which the chat address sends as a 200 chat answer instead).
+NOT_KEPT_WORDS = ("the answer cannot be shown again", "no longer holds its answer")
 
 
 class _WholeWatch(httpx.SyncByteStream):
-    """Passes a 2xx answer through unchanged and notes when it was read whole: its "data: [DONE]" line (SSE), or the
-    end of a JSON body. An exception while reading and the caller's own close leave it not whole."""
+    """Passes a 2xx answer through unchanged and notes how it ended: whole when a streamed answer reached its end event
+    (SSE_END; the same characters inside the model's text sit inside a JSON string, after "data: {", never at the start
+    of a line), or when a non-streamed body parses as JSON. An exception while reading and the caller's own close
+    (Ctrl+C) leave it not whole."""
 
     def __init__(self, stream: Any, chat: str, digest: str, key: str, sse: bool) -> None:
         self._stream, self._chat, self._digest, self._key, self._sse = stream, chat, digest, key, sse
-        self._tail = b""
-        self._done = False
+        self._tail = b"\n"  # the very start counts as the start of a line
+        self._body: bytearray | None = None if sse else bytearray()
+        self._ended = False
+
+    def _end(self, whole: bool) -> None:
+        if not self._ended:
+            self._ended = True
+            _answer_ended(self._chat, self._digest, self._key, whole)
 
     def __iter__(self):
-        for chunk in self._stream:
-            if self._sse and not self._done:
-                seen = self._tail + chunk
-                if b"data: [DONE]" in seen:
-                    self._done = True
-                    _answer_whole(self._chat, self._digest, self._key)
-                self._tail = seen[-16:]
-            yield chunk
-        if not self._sse and not self._done:
-            self._done = True
-            _answer_whole(self._chat, self._digest, self._key)
+        whole = False
+        try:
+            for chunk in self._stream:
+                if self._sse:
+                    seen = self._tail + chunk
+                    whole = whole or SSE_END in seen.replace(b"\r\n", b"\n")
+                    self._tail = seen[-(len(SSE_END) + 1):]
+                elif self._body is not None:
+                    self._body += chunk
+                    if len(self._body) > JSON_MAX:
+                        self._body = None
+                yield chunk
+        except BaseException:
+            self._end(False)
+            raise
+        if not self._sse and self._body is not None:
+            try:
+                json.loads(bytes(self._body))
+                whole = True
+            except ValueError:
+                whole = False
+        self._end(whole)
 
     def close(self) -> None:
+        self._end(False)  # nothing if the answer already ended
         self._stream.close()
 
 
@@ -244,14 +282,32 @@ class _TurnKeyTransport(httpx.BaseTransport):
         key = _request_key(chat, digest, marked)
         if key is not None:
             request.headers[KEY_HEADER] = key
-        response = self._inner.handle_request(request)
-        if key is not None and chat is not None and digest is not None and response.status_code == 409:
-            # The wallet's "answer not kept" (p03_resource_payment_answer_not_kept): its last word on this key, which
-            # tells the user to send the message again; that send must be a new request with a new key.
-            _answer_whole(chat, digest, key)
-        if key is not None and chat is not None and digest is not None and 200 <= response.status_code < 300:
+        watch = key is not None and chat is not None and digest is not None
+        try:
+            response = self._inner.handle_request(request)
+        except BaseException:
+            if watch:
+                _answer_ended(chat, digest, key, False)
+            raise
+        if not watch:
+            return response
+        if 200 <= response.status_code < 300:
             sse = "text/event-stream" in str(response.headers.get("content-type") or "").lower()
             response.stream = _WholeWatch(response.stream, chat, digest, key, sse)
+            return response
+        # An error answer is short: read it here, so a 409 can be told by its words; Hermes reads the same bytes.
+        try:
+            data = b"".join(response.stream)
+        except BaseException:
+            _answer_ended(chat, digest, key, False)
+            raise
+        finally:
+            response.stream.close()
+        not_kept = response.status_code == 409 and any(w in data.decode("utf-8", "replace") for w in NOT_KEPT_WORDS)
+        # The wallet's "answer not kept" is its last word on this key and asks for the message again: that send is a new
+        # request with a new key. Another error leaves the entry open for Hermes's own tries.
+        _answer_ended(chat, digest, key, not_kept)
+        response.stream = httpx.ByteStream(data)
         return response
 
     def close(self) -> None:
