@@ -50,9 +50,9 @@ If Hermes is not installed yet, install it with the line on its own page. At the
 2. Type `shinjuku` in a terminal and press `a` (add funds). It asks "How much USDC do you want to add?" (from 0.01 USDC): type the amount, press Enter, and send that USDC on Solana to the address it shows.
    How much: before each question in Hermes, your wallet checks that it holds three times the most one answer can cost
    (Hermes can use tools, and each tool use is one more paid request). On 6 December 2026 that was about 0.02 USDC for
-   DeepSeek and 0.25 USDC for Kimi K31 Pro, the most expensive model. So add at least 0.03 USDC for DeepSeek, or at
-   least 0.30 USDC to use every model. When the balance is too low, Hermes shows your wallet's words with the amount to
-   add, and nothing is paid.
+   DeepSeek, 0.024 USDC for Qwen and 0.25 USDC for Kimi K31 Pro, the most expensive model. So add at least 0.03 USDC for
+   DeepSeek or Qwen, or at least 0.30 USDC to use every model. When the balance is too low, Hermes shows your wallet's
+   words with the amount to add, and nothing is paid.
 3. Get your key: see the next section.
 4. Install the plugin:
 
@@ -73,22 +73,13 @@ If Hermes is not installed yet, install it with the line on its own page. At the
    hermes model
    ```
 
-   Pick "Private models, paid in USDC by your own Shinjuku wallet on this computer", then a model. The list shows each
-   model's name, its price and its ZDR state. For DeepSeek the price is the one measured for a first question in a new
-   Hermes chat. For every other model it is your wallet's own price for a short question, with the words "more in
-   Hermes": a first question in Hermes costs more (the table below). The ZDR state is Lyber's word on zero data
-   retention for that model; "ZDR unknown" means that Lyber states none. Its title says that this step signs out the login of another provider that was active. The prices below are about what a short first question in a new Hermes chat cost on
-   5 December 2026, paid from the balance: the DeepSeek price was measured, the others are worked out from Shinjuku's
-   rates that day. A question in Hermes costs more than the same question in the wallet's own chat, because Hermes
-   sends its list of tools and its instructions with each question.
-
-   | Model | About one question (free chat title) |
-   |---|---|
-   | deepseek-v4-1-flash-private (DeepSeek V4.1 Flash) | 0.006 USDC |
-   | ling-3-1-flash-private (Ling 3.1 Flash) | 0.015 USDC |
-   | hy4-private (HY4) | 0.025 USDC |
-   | ergo-private (Ergo) | 0.054 USDC |
-   | kimi-k31-pro-private (Kimi K31 Pro) | 0.086 USDC |
+   Pick "Private models, paid in USDC by your own Shinjuku wallet on this computer", then a model. Its title says that
+   this step signs out the login of another provider that was active. The list shows each model's name, your wallet's
+   own price for a short question ("a short question up to ... USDC") and the model's ZDR state: Lyber's word on zero
+   data retention for that model ("ZDR unknown" means that Lyber states none). A question in Hermes is longer than a
+   short question, because Hermes sends its list of tools and its instructions with each question: paid on its own, it
+   costs more, and your wallet checks the price before each question. Paid from your AI credit (beta), an answer costs
+   only what it used. After the pick, the plugin says this too.
 
    Prices change, and so does the list of models (a model with no price yet shows only its name): the model menu of `hermes model` (and `/model` in a chat) shows the
    list that your wallet gives at that time. Each tool step is one more paid request, and a longer chat costs more. `shinjuku payments` shows what
