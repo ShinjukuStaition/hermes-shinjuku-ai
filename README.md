@@ -46,8 +46,8 @@ If Hermes is not installed yet, install it with the line on its own page. At the
 
    When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. If setup's last lines offer "Private AI in Hermes", do not run the command shown there. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
 
-   If setup asks "Ask your first private AI question now?", type `n`, then press Enter: your questions go through Hermes. If setup asks whether to install the `shinjuku` command, press Enter. Then open a new terminal, which knows `shinjuku`. The wallet is a separate, closed-source program. It is not part of this plugin, and this plugin never installs, updates or starts it. Full guide: github.com/ShinjukuStaition/shinjuku-shield
-2. Type `shinjuku` in a terminal, press `a` (add funds), and send USDC on Solana to the address it shows.
+   If setup asks "Ask your first private AI question now?", type `n`, then press Enter: your questions go through Hermes. If setup asks whether to install the `shinjuku` command, press Enter. Setup then asks where to save a backup of the wallet ("Back up this Shinjuku wallet now"): type the number of a place, best a USB drive, or `s` to skip for now. At "How much USDC do you want to add now?", press Enter: step 2 adds money. At "Open Shinjuku now?", type `n`, then press Enter. Then open a new terminal, which knows `shinjuku`. The wallet is a separate, closed-source program. It is not part of this plugin, and this plugin never installs, updates or starts it. Full guide: github.com/ShinjukuStaition/shinjuku-shield
+2. Type `shinjuku` in a terminal and press `a` (add funds). It asks "How much USDC do you want to add?" (from 0.01 USDC): type the amount, press Enter, and send that USDC on Solana to the address it shows.
 3. Get your key: see the next section.
 4. Install the plugin:
 
@@ -55,13 +55,13 @@ If Hermes is not installed yet, install it with the line on its own page. At the
    hermes plugins install shinjuku-ai
    ```
 
-   This line installs the version that Hermes's catalog lists, which can be older than the newest version here. `hermes plugins list` shows the installed version in its Version column. To install the newest version from this repository instead, type the line below; Hermes then warns "custom (unreviewed) source — not from the Hermes catalog". If the catalog version is installed already, Hermes refuses this line ("Plugin 'shinjuku-ai' already exists"): remove it first with `hermes plugins remove shinjuku-ai`.
+   This line installs the version that Hermes's catalog lists, which can be older than the newest version here. `hermes plugins list` shows the installed version in its Version column. To install the newest version from this repository instead, type the line below; Hermes then warns "custom (unreviewed) source — not from the Hermes catalog". If the catalog version is installed already, Hermes refuses this line ("Plugin 'shinjuku-ai' already exists"): remove it first with `hermes plugins remove shinjuku-ai`. On 6 December 2026 the catalog gave version 1.0.0: its `hermes model` step shows no prices and does not ask step 5's chat title question, so Hermes pays for each chat's title. The line below gives the version that this page describes.
 
    ```bash
    hermes plugins install https://github.com/ShinjukuStaition/hermes-shinjuku-ai
    ```
 
-   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. Paste the key from step 3: Hermes shows it as stars. When Hermes asks "Enable 'shinjuku-ai' now? [y/N]", type `y`, then press Enter. Hermes loads a model provider plugin with any answer here: `y` adds it to `plugins.enabled`; Enter alone or `n` leaves it out of that list, and Hermes then says "Provider plugins are active without an entry in plugins.enabled". `hermes plugins disable shinjuku-ai` turns it off. If you press Ctrl+C at the key question, Hermes skips the key and asks the next question; `hermes model` (step 5) then asks for the key.
+   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. When that file holds the key already (after `hermes plugins remove` and an install again), Hermes does not ask for it. Paste the key from step 3: Hermes shows it as stars. When Hermes asks "Enable 'shinjuku-ai' now? [y/N]", type `y`, then press Enter. Hermes loads a model provider plugin with any answer here: `y` adds it to `plugins.enabled`; Enter alone or `n` leaves it out of that list, and Hermes then says "Provider plugins are active without an entry in plugins.enabled". `hermes plugins disable shinjuku-ai` turns it off. If you press Ctrl+C at the key question, Hermes skips the key and asks the next question; `hermes model` (step 5) then asks for the key.
 5. Pick a private model:
 
    ```bash
@@ -83,7 +83,7 @@ If Hermes is not installed yet, install it with the line on its own page. At the
    | ergo-private (Ergo) | 0.054 USDC |
    | kimi-k31-pro-private (Kimi K31 Pro) | 0.086 USDC |
 
-   Prices change, and so does the list of models: the model menu of `hermes model` (and `/model` in a chat) shows the
+   Prices change, and so does the list of models (a model with no price yet shows only its name): the model menu of `hermes model` (and `/model` in a chat) shows the
    list that your wallet gives at that time. Each tool step is one more paid request, and a longer chat costs more. `shinjuku payments` shows what
    you paid.
 
