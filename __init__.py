@@ -418,8 +418,7 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
                 "max_output": _positive_int(row.get("max_output_tokens")),
                 "context": _positive_int(row.get("context_length")),
                 "name": row["name"].strip() if isinstance(row.get("name"), str) else "",
-                "price": _price_atomic(row.get("pricing")),
-                "zdr": row["zdr"].strip().lower() if isinstance(row.get("zdr"), str) else "",
+                "price": _price_atomic(row.get("pricing")),                "zdr": row["zdr"].strip().lower() if isinstance(row.get("zdr"), str) else "",
             }
     except Exception as exc:  # noqa: BLE001 - no list now: the kept one stays
         logger.debug("shinjuku-ai: the model list was not read: %s", type(exc).__name__)
@@ -591,11 +590,17 @@ _down_hint_at: float | None = None
 OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen", "video_gen", "tts", "connections")
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
 # "video analysis" and "connected apps" are this plugin's words).
-# What a first question in a new Hermes chat cost with the free chat title, measured from the balance (README step 5
-# table). The menu shows it after the model's name. Every other model shows the wallet's own quote for a short question
-# (the address's pricing), with the words that a question in Hermes costs more: Hermes sends its tools and instructions
-# with each question (DeepSeek on 5 December 2026: quote 0.0017 USDC, measured in Hermes 0.006 USDC).
-MEASURED = {"deepseek-v4-1-flash-private": "measured 0.006 USDC a question in Hermes"}
+# The menu shows, after each model's name, the wallet's own price from its address (pricing.quoted_price_atomic: the most
+# a short question with the answer limit for_max_tokens costs when it is paid on its own) and the model's ZDR state. The
+# plugin keeps no price table: a number measured on one day and in one payment way is wrong the next day (a 1.0.4 draft
+# showed DeepSeek's 0.006 USDC of 5 December, paid on its own; with the AI credit a Hermes question to Qwen cost 0.0011 on
+# 6 December). A question in Hermes is longer than a short question (its tools and instructions go with it), so paid on its
+# own it costs more; with the AI credit an answer costs what it used. PRICE_AFTER says this after the pick: Hermes's model
+# menu has no line for it (prompt_model_selection takes notes and a one-row title only, Hermes 0.23.6).
+PRICE_AFTER = ("The prices in the list are your wallet's prices for a short question, paid on its own. A question in Hermes is "
+               "longer, because Hermes sends its tools and instructions with it: paid on its own, it costs more, and your "
+               "wallet checks the price before each question. Paid from your AI credit (beta), an answer costs only what it "
+               "used. shinjuku payments shows what each answer cost.")
 # Lyber's ZDR (zero data retention) state as the address gives it, in plain words. Any other state, "unknown" too, is
 # said as "ZDR unknown", so the user sees it before the pick.
 ZDR_WORDS = {"zdr": "ZDR per Lyber", "coming_soon": "ZDR coming soon", "not_zdr": "no ZDR stated"}
@@ -753,8 +758,8 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     notes = {}
     for m in models:
         row = _row(m) or {}
-        price = MEASURED.get(m) or (f"about {_usdc(row['price'])} USDC a short question, more in Hermes"
-                                    if row.get("price") is not None else "price not given by your wallet")
+        price = (f"a short question up to {_usdc(row['price'])} USDC" if row.get("price") is not None
+                 else "no price from your wallet now")
         zdr = ZDR_WORDS.get(row.get("zdr") or "", "ZDR unknown")
         name = row.get("name") if row.get("name") and row.get("name") != m else ""
         notes[m] = ", ".join(part for part in (name, price, zdr) if part)
@@ -770,6 +775,7 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     # The wallet speaks chat completions only: a mode that another provider left here would break the chat.
     persist_model_selection(model, "shinjuku", base_url=DEFAULT_BASE_URL, api_mode="chat_completions")
     _say(f"Default model set to: {model} (via Shinjuku private AI)")
+    _say(PRICE_AFTER)
     _ask_about_outside_tools()
     _ask_about_title_payment()
 
