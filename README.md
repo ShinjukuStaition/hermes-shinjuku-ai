@@ -18,11 +18,11 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
 
 The Hermes catalog page shows `hermes plugins install shinjuku-ai` first. Do steps 1 to 3 first: the plugin's install asks for the key that step 3 gives.
 
-If Hermes is not installed yet, install it with the line on its own page. At the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from ..." (on a computer with Claude Code or Codex CLI; it names the ones it found) or "How do you want to power Hermes?". Hermes then says "Setup cancelled. Remaining sections were not changed." and "Hermes Agent install complete". If you pressed Enter at "How do you want to power Hermes?" and a Nous Portal sign-in page opened in your browser, close the page and press Ctrl+C in the terminal: Hermes says "No model is set up yet". If Hermes then asks "Help improve Hermes?", press Enter. Step 5 below sets a private model.
+If Hermes is not installed yet, install it with the line on its own page. At the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from ..." (on a computer with Claude Code or Codex CLI; it names the ones it found) or "How do you want to power Hermes?". Hermes then says "Setup cancelled. Remaining sections were not changed." and "Hermes Agent install complete". If you pressed Enter at "How do you want to power Hermes?" and a Nous Portal sign-in page opened in your browser, close the page and press Ctrl+C in the terminal: Hermes says "No model is set up yet". Hermes asks "Help improve Hermes?" here or the first time you type `hermes`: press Enter ("No thanks"). Step 5 below sets a private model.
 
 1. Install the Shinjuku wallet once. In a terminal, copy the line for your system.
 
-   Linux (it needs Node.js 24.22.1 or newer, or Node.js 22.23.4 or newer):
+   Linux (it needs Node.js 24.22.1 or newer, or Node.js 22.23.4 or newer; `node --version` shows yours):
 
    ```bash
    npx -y shinjuku setup
@@ -44,10 +44,15 @@ If Hermes is not installed yet, install it with the line on its own page. At the
 
    The two Windows lines are the ones in the wallet's own guide. They download Shinjuku from shinjukustaition.com and Node.js from nodejs.org directly, before Tor is set up, so both see your IP address for that download. We have run this plugin on Linux only, not yet on Windows.
 
-   When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. If setup's last lines offer "Private AI in Hermes", do not run the command shown there. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
+   Setup first asks whether to make a new wallet and whether to send every request through Tor: press Enter at both (a new wallet, Tor on). When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. If setup's last lines offer "Private AI in Hermes", do not run the command shown there. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
 
    If setup asks "Ask your first private AI question now?", type `n`, then press Enter: your questions go through Hermes. If setup asks whether to install the `shinjuku` command, press Enter. Setup then asks where to save a backup of the wallet ("Back up this Shinjuku wallet now"): type the number of a place, best a USB drive, or `s` to skip for now; at "Go on without a backup?" type `y`, then press Enter. At "How much USDC do you want to add now?", press Enter: step 2 adds money. At "Open Shinjuku now?", type `n`, then press Enter. Then open a new terminal, which knows `shinjuku`. The wallet is a separate, closed-source program. It is not part of this plugin, and this plugin never installs, updates or starts it. Full guide: github.com/ShinjukuStaition/shinjuku-shield
 2. Type `shinjuku` in a terminal and press `a` (add funds). It asks "How much USDC do you want to add?" (from 0.01 USDC): type the amount, press Enter, and send that USDC on Solana to the address it shows.
+   How much: before each question in Hermes, your wallet checks that it holds three times the most one answer can cost
+   (Hermes can use tools, and each tool use is one more paid request). On 6 December 2026 that was about 0.02 USDC for
+   DeepSeek and 0.25 USDC for Kimi K31 Pro, the most expensive model. So add at least 0.03 USDC for DeepSeek, or at
+   least 0.30 USDC to use every model. When the balance is too low, Hermes shows your wallet's words with the amount to
+   add, and nothing is paid.
 3. Get your key: see the next section.
 4. Install the plugin:
 
