@@ -103,6 +103,11 @@ def _secret(name: str) -> str | None:
 #   tries (an error, a dropped connection, a cut answer asked again with the same limit, an empty or unusable answer)
 #   reach the wallet as the same request, and it finishes or replays its one payment.
 # - Any other request goes with no key (a tool-loop follow-up, a chat title): the wallet's own key, the safe side.
+# - One exception for a marked request: after a streamed request fails with a 5xx and no text, Hermes sends one
+#   non-streaming "unmask probe" built from a copy of that request's settings, the mark included
+#   (agent/chat_completion_helpers.py, probe_kwargs, one per 60 s). That probe keeps the key of the same body when that
+#   key's last send ended with a 5xx or no answer less than PROBE_S ago, so a payment made before the failure is not
+#   made twice (a live run, 2026-12-06 02:29Z: the probe had a second key).
 # The key comes from the system's random source, never from the body, because the wallet writes it in its log. The
 # digest of a body (its address, key and body) and its key are kept in memory only.
 KEY_HEADER = "Idempotency-Key"
@@ -110,7 +115,9 @@ NEW_TURN_HEADER = "X-Shinjuku-New-Turn"  # the mark (request_headers); removed b
 CHAT_PATH = "/chat/completions"
 WALLET_KEEPS_S = 600.0  # the wallet answers a key again for free for 10 minutes
 KEYS_KEEP = 4096  # marked bodies remembered at most
-_turn_keys: OrderedDict[str, tuple[str, float]] = OrderedDict()  # request digest -> (its key, when it was made)
+PROBE_S = 60.0  # Hermes's probe window (_STREAM_5XX_PROBE_WINDOW_S)
+# request digest -> [its key, when it was made, when its last send failed (a 5xx or no answer) or None]
+_turn_keys: OrderedDict[str, list] = OrderedDict()
 
 
 def _request_digest(request: Any) -> str | None:
@@ -136,14 +143,25 @@ def _turn_key(digest: str | None, marked: bool) -> str | None:
         while _turn_keys and now - next(iter(_turn_keys.values()))[1] > WALLET_KEEPS_S:
             _turn_keys.popitem(last=False)
         if marked:
+            kept = _turn_keys.get(digest) if digest is not None else None
+            if kept is not None and kept[2] is not None and now - kept[2] < PROBE_S:
+                return kept[0]  # Hermes's unmask probe of a send that just failed
             key = secrets.token_hex(16)  # 32 hex characters: matches the wallet's ^[A-Za-z0-9_-]{1,64}$
             if digest is not None:
                 _turn_keys.pop(digest, None)
-                _turn_keys[digest] = (key, now)
+                _turn_keys[digest] = [key, now, None]
                 while len(_turn_keys) > KEYS_KEEP:
                     _turn_keys.popitem(last=False)
             return key
         return _turn_keys[digest][0] if digest is not None and digest in _turn_keys else None
+
+
+def _send_ended(digest: str | None, key: str, failed: bool) -> None:
+    """Notes how the last send with *key* ended: failed (a 5xx or no answer) or answered."""
+    with _lock:
+        kept = _turn_keys.get(digest) if digest is not None else None
+        if kept is not None and kept[0] == key:
+            kept[2] = time.monotonic() if failed else None
 
 
 class _TurnKeyTransport(httpx.BaseTransport):
@@ -160,9 +178,17 @@ class _TurnKeyTransport(httpx.BaseTransport):
                 and _wallet_url(str(url)[: -len(CHAT_PATH)]) is not None):
             # Only this plugin sets the key: an outside key would decide the wallet's answer by itself.
             request.headers.pop(KEY_HEADER, None)
-            key = _turn_key(_request_digest(request), marked)
+            digest = _request_digest(request)
+            key = _turn_key(digest, marked)
             if key is not None:
                 request.headers[KEY_HEADER] = key
+                try:
+                    response = self._inner.handle_request(request)
+                except Exception:
+                    _send_ended(digest, key, failed=True)
+                    raise
+                _send_ended(digest, key, failed=response.status_code >= 500)
+                return response
         return self._inner.handle_request(request)
 
     def close(self) -> None:
