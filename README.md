@@ -12,13 +12,13 @@ Adds the model provider `shinjuku` to [Hermes Agent](https://github.com/NousRese
 
 Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and shows one line that says so. On 3 December 2026 the Hermes app from the Microsoft Store was still 0.23.5 on the Windows computer we tested, with no update offered, so this plugin does not install there yet.
 
-**Before you install it.** Hermes's provider setting is "auto" unless you changed it. With "auto", once the plugin has your key, Hermes can pick Shinjuku for its chats in place of its free model. Before your first chat, run `hermes model` and pick a private model (step 5 below).
+**Before you install it.** Hermes's provider setting is "auto" unless you changed it. With "auto", once the plugin has your key, Hermes can pick Shinjuku for its chats. Before your first chat, run `hermes model` and pick a private model (step 5 below).
 
 ## Install
 
 The Hermes catalog page shows `hermes plugins install shinjuku-ai` first. Do steps 1 to 3 first: the plugin's install asks for the key that step 3 gives.
 
-If Hermes is not installed yet, install it with the line on its own page. Its installer asks "How do you want to power Hermes?": press Enter for the first choice ("Free, start now"). Step 5 below changes it to Shinjuku.
+If Hermes is not installed yet, install it with the line on its own page. At the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from Claude Code or Codex CLI?" (on a computer with Claude Code or Codex CLI) or "How do you want to power Hermes?". Do not press Enter there: on Windows, the first choice of "How do you want to power Hermes?" opens a Nous Portal sign-in page in your browser. After Ctrl+C, Hermes says "Setup cancelled" or "No model is set up yet", and Hermes is installed. If Hermes then asks "Help improve Hermes?", press Enter. Step 5 below sets a private model.
 
 1. Install the Shinjuku wallet once. In a terminal, copy the line for your system.
 
