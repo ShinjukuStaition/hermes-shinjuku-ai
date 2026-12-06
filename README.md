@@ -55,7 +55,7 @@ If Hermes is not installed yet, install it with the line on its own page. At the
    hermes plugins install shinjuku-ai
    ```
 
-   This line installs the version that Hermes's catalog lists, which can be older than the newest version here. `hermes plugins list` shows the installed version in its Version column. To install the newest version from this repository instead, type the line below; Hermes then warns "custom (unreviewed) source — not from the Hermes catalog". If the catalog version is installed already, Hermes refuses this line ("Plugin 'shinjuku-ai' already exists"): remove it first with `hermes plugins remove shinjuku-ai`. On 6 December 2026 the catalog gave version 1.0.0: its `hermes model` step shows no prices and does not ask step 5's chat title question, so Hermes pays for each chat's title. The line below gives the version that this page describes.
+   This line installs the version that Hermes's catalog lists, which can be older than the newest version here. `hermes plugins list` shows the installed version in its Version column. To install the newest version from this repository instead, type the line below; Hermes then warns "custom (unreviewed) source — not from the Hermes catalog". If the catalog version is installed already, Hermes refuses this line ("Plugin 'shinjuku-ai' already exists"): remove it first with `hermes plugins remove shinjuku-ai`. On 6 December 2026 the catalog gave version 1.0.0: its `hermes model` step shows no prices and does not ask step 5's chat title question, so your wallet pays for each chat's title as one more question. The line below gives the version that this page describes.
 
    ```bash
    hermes plugins install https://github.com/ShinjukuStaition/hermes-shinjuku-ai
