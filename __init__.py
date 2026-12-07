@@ -224,6 +224,7 @@ class _WholeWatch(httpx.SyncByteStream):
         self._stream, self._chat, self._digest, self._key, self._sse = stream, chat, digest, key, sse
         self._tail = b"\n"  # the very start counts as the start of a line
         self._body: bytearray | None = None if sse else bytearray()
+        self._tail_kept: bytearray | None = bytearray() if sse else None  # the end of a streamed answer (_remember_cost)
         self._ended = False
 
     def _end(self, whole: bool) -> None:
@@ -239,6 +240,14 @@ class _WholeWatch(httpx.SyncByteStream):
                     seen = self._tail + chunk
                     whole = whole or SSE_END in seen.replace(b"\r\n", b"\n")
                     self._tail = seen[-(len(SSE_END) + 1):]
+                    if self._tail_kept is not None:
+                        self._tail_kept += chunk
+                        del self._tail_kept[:-COST_TAIL_MAX]
+                        if whole:
+                            # The cost too is read at the end event, before its chunk goes out (the OpenAI client stops
+                            # reading there; see the key rule's line below). Read once.
+                            kept, self._tail_kept = self._tail_kept, None
+                            _remember_cost(bytes(kept), True)
                     if whole:
                         # The end event: the key rule hears it here, before its chunk goes out. The OpenAI client that
                         # Hermes pins (openai 2.54.0) stops reading at "data: [DONE]" and closes the response, so the
@@ -261,10 +270,173 @@ class _WholeWatch(httpx.SyncByteStream):
             except ValueError:
                 whole = False
         self._end(whole)
+        kept = self._tail_kept if self._sse else self._body
+        self._tail_kept = None
+        if whole and kept is not None:
+            _remember_cost(bytes(kept), self._sse)
 
     def close(self) -> None:
         self._end(False)  # nothing if the answer already ended
         self._stream.close()
+
+
+# What each answer of the wallet paid, for Hermes's own cost lines (ShinjukuProfile.get_usage_cost: /usage "Last turn:
+# Cost", /insights, the Desktop session total) and the /usage block (ShinjukuProfile.fetch_account_usage). Only what the
+# wallet's own answers say: each whole answer's `shinjuku` block (paid_atomic, replayed, coin, ai_credit) and its `usage`.
+# No request is made for it, no field is sent, and nothing leaves this process: Hermes keeps the cost in its own state.db
+# on this computer (Hermes v0.23.6: no analytics library; its monitoring emits no usage, agent/monitoring/events.py:1-6;
+# its OpenTelemetry export has no default destination, agent/monitoring/otlp_exporter.py:1-8; its local API server
+# listens on 127.0.0.1 and only when the user turns it on, gateway/platforms/api_server.py:170, 181). A /usage reply goes
+# through a messaging platform when the user runs Hermes through one, as every reply does.
+# What is read: a non-streamed answer is the body _WholeWatch already keeps (at most JSON_MAX); a streamed answer keeps
+# its last COST_TAIL_MAX bytes while it streams (the `shinjuku` block and the usage come on its last events). Both are
+# read once when the answer ended whole, then dropped; only the amount and the two token counts stay, at most COST_KEEP
+# of them for COST_TTL_S. An answer without the block costs that one read and keeps nothing.
+#
+# The tie of an amount to its answer (get_usage_cost has no request id): Hermes reads an answer on a worker thread and
+# prices it on the agent's thread (agent/chat_completion_helpers.py:1250-1263, agent/turn_usage.py:305), so a thread does
+# not tie them. Each amount is kept under its answer's prompt and completion token counts; Hermes's usage of that answer
+# (agent/usage_pricing.py normalize_usage: raw_usage is the answer's own usage) names the same two counts. Two answers
+# with the same two counts and different amounts (subagents side by side) give no cost for either: no cost is shown
+# rather than a wrong one. A replayed answer (nothing new paid), an answer paid in SHINJUKU (its paid_atomic is a USDC
+# price, not what was paid) and a refusal give no cost. A usage Hermes builds itself (the cache warmer, /insights: no
+# raw_usage, or a sum of several calls) never takes an amount.
+COST_TAIL_MAX = 64 * 1024  # bytes of a streamed answer's end kept while it streams
+COST_KEEP = 64  # amounts kept at most (an amount Hermes never asks for leaves after COST_TTL_S)
+COST_TTL_S = 600.0
+_cost_lock = threading.Lock()
+_costs: OrderedDict = OrderedDict()  # (prompt tokens, completion tokens) -> [(amount atomic USDC or None, monotonic time)]
+_paid = {"atomic": 0, "answers": 0, "coin_answers": 0, "credit_atomic": None, "check_owed": False}
+
+
+def _usdc_words(atomic: int) -> str:
+    """'0.000294 USDC': an exact atomic USDC amount (6 decimals) with no trailing zeros (not _usdc, which rounds up)."""
+    whole, part = divmod(int(atomic), 1_000_000)
+    return f"{whole}.{part:06d}".rstrip("0").rstrip(".") + " USDC"
+
+
+def _atomic(value: Any) -> int | None:
+    """A whole atomic amount written as digits, else None."""
+    return int(value) if isinstance(value, str) and value.isdigit() and len(value) <= 30 else None
+
+
+def _remember_cost(raw: bytes, sse: bool) -> None:
+    """One whole answer of the wallet: its cost under its token counts (_costs) and the totals of the /usage block
+    (_paid). Raises nothing."""
+    try:
+        block, usage = None, None
+        if sse:
+            for line in raw.split(b"\n"):
+                line = line.rstrip(b"\r")
+                if not line.startswith(b"data:") or line[5:].strip() == b"[DONE]":
+                    continue
+                try:
+                    event = json.loads(line[5:].strip())
+                except ValueError:
+                    continue  # the first line of a cut tail
+                if isinstance(event, dict) and isinstance(event.get("shinjuku"), dict):
+                    block = event["shinjuku"]
+                if isinstance(event, dict) and isinstance(event.get("usage"), dict):
+                    usage = event["usage"]
+        else:
+            answer = json.loads(raw)
+            if isinstance(answer, dict):
+                block, usage = answer.get("shinjuku"), answer.get("usage")
+        if not isinstance(block, dict) or block.get("refused") is True:
+            return
+        paid = _atomic(block.get("paid_atomic"))
+        coin = bool(block.get("coin"))
+        new = paid is not None and block.get("replayed") is not True
+        amount = paid if new and not coin else None
+        credit = block.get("ai_credit") if isinstance(block.get("ai_credit"), dict) else None
+        now = time.monotonic()
+        with _cost_lock:
+            if new and coin:
+                _paid["coin_answers"] += 1
+            elif new:
+                _paid["atomic"] += paid
+                _paid["answers"] += 1
+            if credit is not None and _atomic(credit.get("balance_atomic")) is not None:
+                _paid["credit_atomic"] = _atomic(credit.get("balance_atomic"))
+                _paid["check_owed"] = credit.get("check_owed") is True
+            prompt = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+            completion = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            if not (isinstance(prompt, int) and isinstance(completion, int)) or isinstance(prompt, bool) or isinstance(completion, bool):
+                return
+            _costs.setdefault((prompt, completion), []).append((amount, now))
+            _costs.move_to_end((prompt, completion))
+            _cost_trim(now)
+    except Exception:  # noqa: BLE001 - not a chat answer of the wallet: no cost kept
+        return
+
+
+def _cost_trim(now: float) -> None:
+    """Drops amounts older than COST_TTL_S, then the oldest keys past COST_KEEP amounts (the caller holds _cost_lock)."""
+    for key in list(_costs):
+        kept = [entry for entry in _costs[key] if now - entry[1] <= COST_TTL_S]
+        if kept:
+            _costs[key] = kept
+        else:
+            del _costs[key]
+    while sum(len(entries) for entries in _costs.values()) > COST_KEEP:
+        _costs.popitem(last=False)
+
+
+def _paid_cost(usage: Any) -> Any | None:
+    """Hermes's CostResult (status "actual") for the answer whose usage this is, or None: no amount kept under its two
+    token counts, two different amounts under them, an amount that is not a new USDC payment, or a usage that is not one
+    answer's own."""
+    raw = getattr(usage, "raw_usage", None)
+    if not isinstance(raw, dict) or getattr(usage, "request_count", 1) != 1:
+        return None
+    prompt, completion = raw.get("prompt_tokens"), raw.get("completion_tokens")
+    if not (isinstance(prompt, int) and isinstance(completion, int)) or isinstance(prompt, bool) or isinstance(completion, bool):
+        return None
+    key = (prompt, completion)
+    with _cost_lock:
+        _cost_trim(time.monotonic())
+        entries = _costs.get(key)
+        if not entries:
+            return None
+        amounts = {amount for amount, _ in entries}
+        if len(amounts) != 1:
+            del _costs[key]  # answers side by side with the same counts: none of them gets a cost
+            return None
+        entries.pop(0)
+        if not entries:
+            del _costs[key]
+    amount = next(iter(amounts))
+    if amount is None:
+        return None
+    from decimal import Decimal
+    from agent.usage_pricing import CostResult
+    usd = Decimal(amount) / Decimal(1_000_000)
+    # The label: the exact amount in the wallet's unit (Hermes's own labels start with "~", a rounded estimate).
+    return CostResult(amount_usd=usd, status="actual", source="provider_cost_api", label=_usdc_words(amount),
+                      notes=(f"paid {_usdc_words(amount)} by the Shinjuku wallet",))
+
+
+def _usage_snapshot() -> Any:
+    """The /usage block: what this Hermes program paid since it started (its answers through the wallet), the AI credit
+    left after its last answer, and where each answer's cost is. Memory only: Hermes also calls the hook in the
+    background (agent/account_usage_cache.py:188, 226)."""
+    from datetime import datetime, timezone
+    from agent.account_usage import AccountUsageSnapshot
+    with _cost_lock:
+        paid = dict(_paid)
+    lines = []
+    if paid["answers"]:
+        count = paid["answers"]
+        lines.append(f"Paid since Hermes started: {_usdc_words(paid['atomic'])} for {count} answer{'s' if count != 1 else ''}")
+    if paid["coin_answers"]:
+        count = paid["coin_answers"]
+        lines.append(f"Paid in SHINJUKU since Hermes started: {count} answer{'s' if count != 1 else ''}")
+    if paid["credit_atomic"] is not None:
+        owed = " (not checked yet)" if paid["check_owed"] else ""
+        lines.append(f"AI credit left after your last answer: {_usdc_words(paid['credit_atomic'])}{owed}")
+    lines.append("Each answer's cost: type `shinjuku payments` in a terminal")
+    return AccountUsageSnapshot(provider="Shinjuku private AI", source="shinjuku-wallet-answers",
+                                fetched_at=datetime.now(timezone.utc), title="Your private AI payments", details=tuple(lines))
 
 
 class _TurnKeyTransport(httpx.BaseTransport):
@@ -563,6 +735,15 @@ class ShinjukuProfile(ProviderProfile):
         # request_headers), so the mark is fixed and the transport turns it into the request's key. Only for the
         # wallet's own address.
         return {NEW_TURN_HEADER: "1"} if user_initiated and _wallet_url(base_url) is not None else {}
+
+    def get_usage_cost(self, model: str, usage: Any) -> Any | None:
+        """What this answer paid (status "actual"), from the wallet's own answer (_paid_cost), or None: Hermes then shows
+        no cost for it, never an estimate."""
+        return _paid_cost(usage)
+
+    def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | None = None) -> Any | None:
+        """The `/usage` block (_usage_snapshot): memory only, no request."""
+        return _usage_snapshot()
 
     def missing_credentials_hint(self) -> str | None:
         return f"To get the key of your wallet's private AI address, {START_STEP}; then run hermes auth add shinjuku."
