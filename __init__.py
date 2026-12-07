@@ -239,6 +239,13 @@ class _WholeWatch(httpx.SyncByteStream):
                     seen = self._tail + chunk
                     whole = whole or SSE_END in seen.replace(b"\r\n", b"\n")
                     self._tail = seen[-(len(SSE_END) + 1):]
+                    if whole:
+                        # The end event: the key rule hears it here, before its chunk goes out. The OpenAI client that
+                        # Hermes pins (openai 2.54.0) stops reading at "data: [DONE]" and closes the response, so the
+                        # code after this loop never runs for a streamed answer; without this line every streamed answer
+                        # was noted not whole, and a /retry within 10 minutes got the stored answer again (live case,
+                        # 2026-12-07). _end runs once.
+                        self._end(True)
                 elif self._body is not None:
                     self._body += chunk
                     if len(self._body) > JSON_MAX:
