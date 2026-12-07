@@ -81,6 +81,13 @@ If Hermes is not installed yet, install it with the line on its own page. At the
    costs more, and your wallet checks the price before each question. Paid from your AI credit (beta), an answer costs
    only what it used. After the pick, the plugin says this too.
 
+   See what you paid: type /usage in Hermes. It shows what the Shinjuku wallet paid for your answers since Hermes
+   started, and the AI credit left after your last answer. All amounts are USDC. Where Hermes prints a cost with a "$"
+   sign (the "Last turn" line, /insights), that number is USDC too, rounded by Hermes; /insights may call it
+   "Estimated", but it is the amount the wallet paid. Each running Hermes counts its own answers: if you use Hermes
+   through a messaging app, /usage there shows that Hermes's answers, not your terminal's, and its reply goes through
+   the messaging app like any other reply. For the cost of each answer, type `shinjuku payments` in a terminal.
+
    Prices change, and so does the list of models (a model with no price yet shows only its name): the model menu of `hermes model` (and `/model` in a chat) shows the
    list that your wallet gives at that time. Each tool step is one more paid request, and a longer chat costs more. `shinjuku payments` shows what
    you paid.
