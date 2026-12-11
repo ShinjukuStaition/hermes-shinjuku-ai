@@ -4,7 +4,7 @@
 
 Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this computer: no account and no card. A first question in a new chat on DeepSeek, with the free chat title (`hermes model` offers it, yes by default), cost 0.006 USDC paid from the balance on 5 December 2026 (a paid title added 0.0005 USDC), and 0.0027 USDC paid from the AI credit on 6 December 2026. Step 5 says how the model menu shows prices. For Linux and Hermes Agent 0.23.6 or newer.
 
-This page describes plugin 1.0.4 with the Shinjuku wallet 0.3.353 (`shinjuku --version` shows yours). The points marked "(wallet 0.3.353)" need that wallet or a newer one. The stable wallet 0.3.335 does not have them: with it, a stop of the address does not wait for the question under way, the address adds nothing to your AI credit when you start it, the credit grows by the larger of 0.02 USDC and 2 times the most the question can cost, and a model that is no longer offered or a reasoning level that a model does not take gets the wallet's refusal, not the words below.
+This page describes plugin 1.0.4 with the Shinjuku wallet 0.3.353 (`shinjuku --version` shows yours). We ran it in Hermes Agent 1.0.0; for Hermes 1.0.1 we read the changes in Hermes's source and have not yet run it there. The points marked "(wallet 0.3.353)" need that wallet or a newer one. The stable wallet 0.3.335 does not have them: with it, a stop of the address does not wait for the question under way, the address adds nothing to your AI credit when you start it, the credit grows by the larger of 0.02 USDC and 2 times the most the question can cost, and a model that is no longer offered or a reasoning level that a model does not take gets the wallet's refusal, not the words below.
 
 ![hermes model shows the private models by name](docs/screenshots/2-model-list.png)
 
@@ -71,7 +71,7 @@ With Hermes v1.0.0, pressing Enter at "How do you want to power Hermes?" also wo
    hermes plugins install https://github.com/ShinjukuStaition/hermes-shinjuku-ai
    ```
 
-   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. When that file holds the key already (after `hermes plugins remove` and an install again), Hermes does not ask for it. Paste the key from step 3: Hermes shows it as stars. When Hermes asks "Enable 'shinjuku-ai' now? [y/N]", type `y`, then press Enter. Hermes then says "Plugin shinjuku-ai enabled." and "Restart the gateway for the plugin to take effect: hermes gateway restart". Hermes loads a model provider plugin with any answer here: `y` adds it to `plugins.enabled`; Enter alone or `n` leaves it out of that list, and Hermes then says "Provider plugins are active without an entry in plugins.enabled". `hermes plugins disable shinjuku-ai` turns it off. If you press Ctrl+C at the key question, Hermes skips the key and asks the next question; `hermes model` (step 5) then asks for the key.
+   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. When that file holds the key already (after `hermes plugins remove` and an install again), Hermes does not ask for it. Paste the key from step 3: Hermes shows it as stars. If Hermes asks "Enable 'shinjuku-ai' now? [y/N]" (Hermes 1.0.0), type `y`, then press Enter; Hermes then says "Plugin shinjuku-ai enabled." and "Restart the gateway for the plugin to take effect: hermes gateway restart". Hermes 1.0.1 and later do not ask: they print "Plugin installed. Provider plugins are active without an entry in plugins.enabled; `hermes plugins disable shinjuku-ai` turns it off.", and the plugin is on. Hermes loads a model provider plugin with any answer here: `y` adds it to `plugins.enabled`; Enter alone or `n` leaves it out of that list, and Hermes then says "Provider plugins are active without an entry in plugins.enabled". `hermes plugins disable shinjuku-ai` turns it off. If you press Ctrl+C at the key question, Hermes skips the key and asks the next question; `hermes model` (step 5) then asks for the key.
 5. Pick a private model:
 
    ```bash
@@ -174,6 +174,8 @@ The plugin cannot stop these:
 - A `providers:` block named `shinjuku` with another address in Hermes's config replaces this plugin: your words go to that address, and the key too when the block names it.
 - A `custom_providers` entry named `shinjuku` with another address that names the key: the key goes to that address.
 - Another program on this computer can listen on port 11402 while the wallet's address is off, and get the key and your words.
+
+If you set `plugins.isolation: host` in Hermes's config, Hermes 1.0.1 and later do not load this plugin, because it supplies its own connection to the wallet; `hermes logs` then shows Hermes's reason, which ends "runs only in-process, and plugins.isolation is 'host' (third-party plugin code never runs inside the Hermes process); set plugins.isolation: in_process to load it". To use the plugin, set `plugins.isolation: in_process` (the default).
 - Any path of Hermes that we did not find.
 
 What a leaked key can do: the wallet's address accepts requests only from this computer (it listens on `127.0.0.1`), so the key opens nothing from outside. A program on this computer that has it can spend your USDC on AI answers, within the limits you set.
