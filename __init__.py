@@ -768,10 +768,15 @@ class ShinjukuProfile(ProviderProfile):
 
 KEY_TRIES = 3
 # What Hermes shows while nothing answers at the wallet's address, one short line each (see request_rejection_hint).
-DOWN_HINT = ("Your Shinjuku wallet is not answering.",
-             "To start its private AI address, type shinjuku in a terminal and press i;",
+# The plugin sees only that nothing answers: it cannot tell a stop by the user (shinjuku infer stop) from an address
+# that did not start, so the words name both. Hermes's own tries stay: a made-up refusal would stop them, but Hermes
+# reads a 404 or a 402 as a reason to move to another model or provider (agent/error_classifier.py, Hermes 1.0.0),
+# which is outside this private path.
+DOWN_HINT = ("Your wallet's private AI address is not running:",
+             "it was stopped, or it has not started yet.",
+             "To start it, type shinjuku in a terminal and press i;",
              "if it asks to start the private AI address, answer y.",
-             "Hermes tries again by itself; Ctrl+C stops these tries.",
+             "Until then Hermes tries again by itself; Ctrl+C stops these tries.",
              "To see what was paid, type shinjuku payments in a terminal.")
 DOWN_HINT_EVERY_S = 120.0
 _down_hint_at: float | None = None
