@@ -20,7 +20,7 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
 
 The Hermes catalog page shows `hermes plugins install shinjuku-ai` first. Do steps 1 to 3 first: the plugin's install asks for the key that step 3 gives.
 
-If Hermes is not installed yet, install it with the line on its page, hermesagent.com (on 10 December 2026: `curl -fsSL https://hermesagent.com/install.sh | bash`). The install asks "Run Hermes in the background at login? Routines and phone connections work without opening Hermes. [Y/n]": press Enter (yes); our runs used that answer. At the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from ..." (on a computer with Claude Code or Codex CLI; it names the ones it found) or "How do you want to power Hermes?". Hermes then says "Setup cancelled. Remaining sections were not changed." and "Hermes Agent install complete". If you pressed Enter at "How do you want to power Hermes?" and a Nous Portal sign-in page opened in your browser, close the page and press Ctrl+C in the terminal: Hermes says "No model is set up yet". Hermes asks "Help improve Hermes?" here or the first time you type `hermes`: press Enter ("No thanks"). Step 5 below sets a private model.
+If Hermes is not installed yet, install it with the Linux line on its own page, hermesagent.com. The install asks "Run Hermes in the background at login? Routines and phone connections work without opening Hermes. [Y/n]": press Enter (yes); our runs used that answer. At the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from ..." (on a computer with Claude Code or Codex CLI; it names the ones it found) or "How do you want to power Hermes?". Hermes then says "Setup cancelled. Remaining sections were not changed." and "Hermes Agent install complete". If you pressed Enter at "How do you want to power Hermes?" and a Nous Portal sign-in page opened in your browser, close the page and press Ctrl+C in the terminal: Hermes says "No model is set up yet". Hermes asks "Help improve Hermes?" here or the first time you type `hermes`: press Enter ("No thanks"). Step 5 below sets a private model.
 
 With Hermes v1.0.0, pressing Enter at "How do you want to power Hermes?" also works: it picks "Free, start now — no account, no API key", and Hermes says "Free tier ready: nous/welcome. No account or API key needed." and "Hermes is ready. Model: nous/welcome (free)". Then "Help improve Hermes?": press Enter ("No thanks"). Step 5 below changes the model to a private one.
 
@@ -40,13 +40,7 @@ With Hermes v1.0.0, pressing Enter at "How do you want to power Hermes?" also wo
    irm https://shinjukustaition.com/install.ps1 | iex
    ```
 
-   Windows Command Prompt (it needs no Node.js):
-
-   ```bat
-   curl -fsSL --retry 3 --retry-all-errors https://shinjukustaition.com/install.cmd -o "%TEMP%\install.cmd" && "%TEMP%\install.cmd" && del "%TEMP%\install.cmd"
-   ```
-
-   The two Windows lines are the ones in the wallet's own guide. They download Shinjuku from shinjukustaition.com and Node.js from nodejs.org directly, before Tor is set up, so both see your IP address for that download. We have run this plugin on Linux only, not yet on Windows.
+   The Windows line is the one in the wallet's own guide. It downloads Shinjuku from shinjukustaition.com and Node.js from nodejs.org directly, before Tor is set up, so both see your IP address for that download. We have run this plugin on Linux only, not yet on Windows.
 
    Setup first asks whether to make a new wallet and whether to send every request through Tor: press Enter at both (a new wallet, Tor on). When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. When Hermes is installed already, the line above that list says "For private AI in Hermes (a private model answers you), run hermes plugins install shinjuku-ai after setup.": that is step 4 below; do steps 2 and 3 first. If a screen asks "Turn on private AI in Hermes?", press Enter for no. A yes makes a separate Hermes profile with the wallet's own, older plugin.
 
