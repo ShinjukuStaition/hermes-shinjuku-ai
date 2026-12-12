@@ -726,6 +726,8 @@ class ShinjukuProfile(ProviderProfile):
         # The chat id for the key rule (CHAT_HEADER); the transport removes it before the request leaves. Hermes adds its
         # own per-request headers to these (agent/turn_api_request.py _set_extra_header), and its marked copies keep them.
         chat = _chat_id(context.get("session_id"))
+        if "session_id" in context:
+            _here.chat = chat
         if chat is not None and _wallet_url(context.get("base_url")) is not None:
             extras["extra_headers"] = {CHAT_HEADER: chat}
         return {}, extras
@@ -756,13 +758,16 @@ class ShinjukuProfile(ProviderProfile):
         # Hermes prints these lines on every failed try (agent/turn_overflow.py, force=True) and tries again by
         # itself for minutes: a live run on 2026-12-05 printed one long line 23 times, cut inside words by the
         # window. So the words come at the first failure and then at most once in DOWN_HINT_EVERY_S, each line
-        # short enough for an 80-column window.
-        global _down_hint_at
-        now = time.monotonic()
+        # short enough for an 80-column window. Every Hermes window is in one process (Hermes 1.0.2), so this is kept
+        # per chat, not per process: one clock for all gave the words to the first window only (2026-12-12). Hermes
+        # passes no chat here; it is the one whose request this thread made last. With none, the thread stands for it.
+        now, chat = time.monotonic(), getattr(_here, "chat", None) or threading.get_ident()
         with _lock:
-            if _down_hint_at is not None and now - _down_hint_at < DOWN_HINT_EVERY_S:
+            while _down_hints and now - next(iter(_down_hints.values())) >= DOWN_HINT_EVERY_S:
+                _down_hints.popitem(last=False)
+            if chat in _down_hints:
                 return ()
-            _down_hint_at = now
+            _down_hints[chat] = now
         return DOWN_HINT
 
 
@@ -779,7 +784,8 @@ DOWN_HINT = ("Your wallet's private AI address is not running:",
              "Until then Hermes tries again by itself; Ctrl+C stops these tries.",
              "To see what was paid, type shinjuku payments in a terminal.")
 DOWN_HINT_EVERY_S = 120.0
-_down_hint_at: float | None = None
+_here = threading.local()  # .chat: the chat id of this thread's last chat request (build_api_kwargs_extras)
+_down_hints: OrderedDict[Any, float] = OrderedDict()  # chat -> when it got DOWN_HINT; none older than DOWN_HINT_EVERY_S stays
 # Hermes tool groups that send words, links or files to other companies.
 OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen", "video_gen", "tts", "connections")
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
