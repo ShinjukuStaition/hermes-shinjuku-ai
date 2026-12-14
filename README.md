@@ -50,7 +50,7 @@ On a computer where Hermes did not run before, the first row of "How do you want
    (Hermes can use tools, and each tool use is one more paid request). On 6 December 2026 that was about 0.02 USDC for
    DeepSeek, 0.024 USDC for Qwen and 0.25 USDC for Kimi K31 Pro, the most expensive model. So add at least 0.03 USDC for
    DeepSeek or Qwen, or at least 0.30 USDC to use every model. When the balance is too low, Hermes shows your wallet's
-   words with the amount to add, and nothing is paid. Money that someone sends you through a Shinjuku pay-me link can
+   words: nothing was paid, and how to add money. Money that someone sends you through a Shinjuku pay-me link can
    pay for answers only after you add money this way once.
 3. Get your key: see the next section.
 4. Install the plugin:
