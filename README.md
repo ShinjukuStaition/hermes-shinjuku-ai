@@ -82,8 +82,11 @@ On a computer where Hermes did not run before, the first row of "How do you want
    costs more, and your wallet checks the price before each question. Paid from your AI credit (beta), an answer costs
    only what it used. After the pick, the plugin says this too.
 
-   See what you paid: type /usage in Hermes. It shows what the Shinjuku wallet paid for your answers since Hermes
-   started, and the AI credit left after your last answer. All amounts are USDC. Where Hermes prints a cost with a "$"
+   See what you paid: type /usage in Hermes. It shows what the Shinjuku wallet paid for your answers since the Hermes
+   program that answers started, and the AI credit left after your last answer. When Hermes runs in the background
+   (Hermes's install asks about it), that program is the background Hermes: /usage in a new terminal window can also
+   count the answers of a window that you closed (we saw this in Hermes 1.0.4 on 15 December 2026, where /usage said
+   "Paid since Hermes started" for the answers of two windows). All amounts are USDC. Where Hermes prints a cost with a "$"
    sign (the "Last turn" line, /insights), that number is USDC too, rounded by Hermes; /insights may call it
    "Estimated", but it is the amount the wallet paid. Each running Hermes counts its own answers: if you use Hermes
    through a messaging app, /usage there shows that Hermes's answers, not your terminal's, and its reply goes through
