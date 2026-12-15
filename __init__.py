@@ -298,15 +298,15 @@ class _WholeWatch(httpx.SyncByteStream):
 # not tie them. Each amount is kept under its answer's prompt and completion token counts; Hermes's usage of that answer
 # (agent/usage_pricing.py normalize_usage: raw_usage is the answer's own usage) names the same two counts. Two answers
 # with the same two counts and different amounts (subagents side by side) give no cost for either: no cost is shown
-# rather than a wrong one. A replayed answer (nothing new paid), an answer paid in SHINJUKU (its paid_atomic is a USDC
-# price, not what was paid) and a refusal give no cost. A usage Hermes builds itself (the cache warmer, /insights: no
+# rather than a wrong one. A replayed answer (nothing new paid), an answer that the wallet did not pay in USDC (its
+# paid_atomic is a USDC price, not what was paid) and a refusal give no cost. A usage Hermes builds itself (the cache warmer, /insights: no
 # raw_usage, or a sum of several calls) never takes an amount.
 COST_TAIL_MAX = 64 * 1024  # bytes of a streamed answer's end kept while it streams
 COST_KEEP = 64  # amounts kept at most (an amount Hermes never asks for leaves after COST_TTL_S)
 COST_TTL_S = 600.0
 _cost_lock = threading.Lock()
 _costs: OrderedDict = OrderedDict()  # (prompt tokens, completion tokens) -> [(amount atomic USDC or None, monotonic time)]
-_paid = {"atomic": 0, "answers": 0, "coin_answers": 0, "credit_atomic": None, "check_owed": False}
+_paid = {"atomic": 0, "answers": 0, "credit_atomic": None, "check_owed": False}
 
 
 def _usdc_words(atomic: int) -> str:
@@ -345,15 +345,13 @@ def _remember_cost(raw: bytes, sse: bool) -> None:
         if not isinstance(block, dict) or block.get("refused") is True:
             return
         paid = _atomic(block.get("paid_atomic"))
-        coin = bool(block.get("coin"))
+        in_usdc = not block.get("coin")
         new = paid is not None and block.get("replayed") is not True
-        amount = paid if new and not coin else None
+        amount = paid if new and in_usdc else None
         credit = block.get("ai_credit") if isinstance(block.get("ai_credit"), dict) else None
         now = time.monotonic()
         with _cost_lock:
-            if new and coin:
-                _paid["coin_answers"] += 1
-            elif new:
+            if amount is not None:
                 _paid["atomic"] += paid
                 _paid["answers"] += 1
             if credit is not None and _atomic(credit.get("balance_atomic")) is not None:
@@ -428,9 +426,6 @@ def _usage_snapshot() -> Any:
     if paid["answers"]:
         count = paid["answers"]
         lines.append(f"Paid since Hermes started: {_usdc_words(paid['atomic'])} for {count} answer{'s' if count != 1 else ''}")
-    if paid["coin_answers"]:
-        count = paid["coin_answers"]
-        lines.append(f"Paid in SHINJUKU since Hermes started: {count} answer{'s' if count != 1 else ''}")
     if paid["credit_atomic"] is not None:
         owed = " (not checked yet)" if paid["check_owed"] else ""
         lines.append(f"AI credit left after your last answer: {_usdc_words(paid['credit_atomic'])}{owed}")
@@ -947,7 +942,7 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
         else:
             _say("Your Shinjuku wallet gave no model list just now, so nothing was changed. Wait a minute, then run hermes "
                   "model again. If it fails again, type shinjuku in a terminal and press i: if it asks to start the private AI "
-                  "address, answer y; if it asks to stop it, press Enter to keep it running.")
+                  "address, answer y; if it shows the address and the key, press Enter: the address keeps running.")
         return
     # Hermes shows each note after the model's id: the wallet's plain name of the model ("DeepSeek (V4.1 Flash)"), its
     # price and its ZDR state.
