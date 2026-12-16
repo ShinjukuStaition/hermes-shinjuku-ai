@@ -276,17 +276,18 @@ class Setup:
                         self._add_money(wallet)
             say = ("Hermes can use your private AI. Add USDC before your first question: press Add money on this page." if self._later.is_set()
                    else "Your USDC is in your wallet." if only == "money" else "Shinjuku private AI is ready in Hermes.")
-            self._show(state="done", say=say, detail="", money=None)
+            state = "done"
         except Stop as stop:
-            self._show(state="stopped", say=str(stop), detail="", money=None)
+            state, say = "stopped", str(stop)
         except Exception as exc:  # the page must never wait for a script that ended
             logger.warning("shinjuku-ai: the setup page stopped: %s", type(exc).__name__)
-            self._show(state="stopped", say=f"Setup stopped because of a fault ({type(exc).__name__}). Try again.", detail="", money=None)
-        finally:
-            with self._lock:
-                self._form = self._reply = self._kept = None
-            if wallet:
-                wallet.close()
+            state, say = "stopped", f"Setup stopped because of a fault ({type(exc).__name__}). Try again."
+        if wallet:
+            wallet.close()
+        # Last, because the next click starts the script only when this one has ended.
+        with self._lock:
+            self._form = self._reply = self._kept = self._thread = None
+            self._show(state=state, say=say, detail="", money=None)
 
     def _install(self, update: bool) -> str:
         found = _installer()
