@@ -90,7 +90,8 @@ function Money({ money }) {
 }
 
 function Welcome({ data, send }) {
-  if (data.ready || data.state === 'done') {
+  const button = (words, only, variant) => jsx(Button, { variant, onClick: () => send('/start', { only }), children: words }, words)
+  if (data.allowed && data.private) {
     const chat = () => {
       void send('/home', {})
       host.navigate('/')
@@ -98,12 +99,26 @@ function Welcome({ data, send }) {
     return jsxs('div', {
       className: box,
       children: [
-        jsx('p', { className: 'font-medium', children: data.say || 'Shinjuku private AI is ready in Hermes.' }),
+        jsx('p', { className: 'font-medium', children: 'Shinjuku private AI is ready in Hermes.' }),
+        jsx('p', { className: quiet, children: `A new chat uses the private model ${data.model}.${data.say ? '\n' + data.say : ''}` }),
         row(
           jsx(Button, { onClick: chat, children: 'Start a chat' }, 'chat'),
-          jsx(Button, { variant: 'outline', onClick: () => send('/start', { only: 'money' }), children: 'Add money' }, 'money'),
-          jsx(Button, { variant: 'outline', onClick: () => send('/start', { only: 'model' }), children: 'Choose another model' }, 'model')
+          button('Add money', 'money', 'outline'),
+          button('Choose another model', 'model', 'outline')
         )
+      ]
+    })
+  }
+  if (data.allowed) {
+    return jsxs('div', {
+      className: box,
+      children: [
+        jsx('p', { className: 'font-medium', children: 'Your chats in Hermes are not private now.' }),
+        jsx('p', {
+          className: quiet,
+          children: `${data.model ? `Hermes uses the model ${data.model}` : 'Hermes uses no Shinjuku model'}. Chats with it do not go through your Shinjuku wallet.`
+        }),
+        row(button('Use a private model', 'model'))
       ]
     })
   }
@@ -112,19 +127,25 @@ function Welcome({ data, send }) {
     className: box,
     children: [
       jsx('p', { className: 'font-medium', children: 'Private AI models in Hermes, paid from your own wallet. No account and no card.' }),
+      !data.mac && jsx('p', {
+        className: quiet,
+        children: 'You pay in USDC, a digital dollar: 1 USDC is worth about 1 US dollar. Our questions to DeepSeek cost less than ' +
+          '0.01 USDC each in December 2026. You add money at the last step.'
+      }),
       jsx('p', {
         className: quiet,
         children: data.mac
           ? 'The Shinjuku wallet does not run on macOS yet.'
           : data.installed
-            ? 'Your Shinjuku wallet is on this computer. It asks you before Hermes may use it.'
+            ? 'Your Shinjuku wallet is on this computer. This button starts it. It asks you before Hermes may use it.'
             : data.installable
-              ? 'This installs the Shinjuku wallet on this computer. The wallet holds your USDC and pays for each answer. It is a ' +
-                'separate program by Shinjuku, and its code is not public. Hermes downloads its installer from shinjukustaition.com ' +
-                'and checks it before it runs. The wallet then asks you its own questions on this page.'
+              ? 'This button installs and starts the Shinjuku wallet on this computer. The wallet holds your money and pays for each ' +
+                'answer. It is a separate program by Shinjuku, and its code is not public. Hermes downloads its installer from ' +
+                'shinjukustaition.com, which sees your IP address then, and checks the file before it runs. The wallet then asks ' +
+                'you its own questions on this page.'
               : `This needs the Shinjuku wallet. Install it from ${data.page}, then come back here.`
       }),
-      can && row(jsx(Button, { onClick: () => send('/start', { only: '' }), children: 'Set up for me' }, 'start'))
+      can && row(button('Set up for me', ''))
     ]
   })
 }

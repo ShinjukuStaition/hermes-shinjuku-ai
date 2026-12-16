@@ -2,10 +2,10 @@
 
 Registers the provider ``shinjuku``. It sends chat requests to the private AI address of the user's own Shinjuku wallet on
 this computer (http://127.0.0.1:11402). The README names the states it refuses and the ones it cannot stop. The wallet pays each
-request in USDC. The wallet's model list stays in memory only. Only ``hermes model`` starts a program or writes a setting:
-after a yes it installs the wallet with an installer whose SHA-256 is fixed in installer.json, it runs the wallet's
-``infer allow``, where the wallet asks the user, and it saves your key, your model with its provider, address and chat mode
-and, after a yes, the outside tools it turns off.
+request in USDC. The wallet's model list stays in memory only. Nothing starts a program or writes a setting at load or at
+install: only a click on the plugin's page in the Hermes app (setup_page.py) and the step in ``hermes model`` do. Both install
+the wallet with an installer whose SHA-256 is fixed in installer.json, start it, ask before Hermes may use it, and save your
+key, your model with its provider, address and chat mode, the chat title setting and the outside tools you turn off.
 """
 from __future__ import annotations
 
@@ -59,10 +59,11 @@ START_STEP = "type shinjuku in a terminal and press i; if it asks to start the p
 WALLET_PAGE = "https://shinjukustaition.com/wallet"
 INSTALLER_URL = re.compile(r"https://shinjukustaition\.com/wallet/[0-9a-f]{8}/install-[0-9]+\.[0-9]+\.[0-9]+\.(sh|ps1)")
 MAX_INSTALLER_BYTES = 2 * 1024 * 1024
-# The only environment names the installer and the wallet get: none of Hermes's keys.
+# The only environment names the wallet and its installer get: none of Hermes's keys. The installer alone also gets the proxy
+# settings, because its download can need them (_installer_env).
 CHILD_ENV = frozenset("""
     PATH HOME USER LOGNAME SHELL ZDOTDIR TMPDIR LANG LANGUAGE TZ TERM COLORTERM XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
-    DBUS_SESSION_BUS_ADDRESS HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY
+    DBUS_SESSION_BUS_ADDRESS SHIELDED_WALLET_HOME
     PATHEXT SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC USERNAME USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA PROGRAMDATA
     PROGRAMFILES TEMP TMP WT_SESSION PROCESSOR_ARCHITECTURE PROCESSOR_ARCHITEW6432
 """.split())
@@ -933,6 +934,11 @@ def _child_env(**more: str) -> dict[str, str]:
     return {**kept, **more}
 
 
+def _installer_env() -> dict[str, str]:
+    proxies = {name: value for name, value in os.environ.items() if value and name.lower() in (*PROXY_NAMES, "no_proxy")}
+    return _child_env(SHINJUKU_NO_SETUP="1", **proxies)
+
+
 def _find_wallet(just_installed: bool = False) -> str | None:
     """The full path of the wallet's command: on the PATH, else where the wallet's installer puts it (a Hermes that was open
     during the install does not have the new PATH). After an install that place comes first, because an older wallet can be on
@@ -998,7 +1004,7 @@ def _install_wallet(update: bool) -> bool:
         _say(f"{problem} Nothing was changed. {AGAIN}")
         return False
     with tempfile.TemporaryDirectory(prefix="shinjuku-install-") as folder:
-        code = _run(_installer_command(folder, url, body), SHINJUKU_NO_SETUP="1")
+        code = _run(_installer_command(folder, url, body), _installer_env())
     if code != 0:
         _say(f"The wallet's installer did not finish (its text is above). {AGAIN}")
     return code == 0
@@ -1027,10 +1033,10 @@ def _installer_command(folder: str, url: str, body: bytes) -> list[str]:
     return [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
 
 
-def _run(command: list[str], **more: str) -> int | None:
+def _run(command: list[str], env: dict[str, str] | None = None) -> int | None:
     """Runs a program in the user's own terminal, so that it can ask the user. Its exit code; None when it did not run."""
     try:
-        return subprocess.run(command, env=_child_env(**more), check=False).returncode
+        return subprocess.run(command, env=env or _child_env(), check=False).returncode
     except (OSError, KeyboardInterrupt) as exc:
         logger.debug("shinjuku-ai: the program did not run: %s", type(exc).__name__)
         return None

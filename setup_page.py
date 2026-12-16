@@ -11,20 +11,23 @@ import contextvars
 import hashlib
 import json
 import logging
+import os
 import queue
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
-from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEFAULT_BASE_URL, OLD_WALLET, OUTSIDE_TOOLSETS, PROXY_WORDS, USER_SAID_NO,
-               WALLET_PAGE, _app_name, _child_env, _fetch_installer, _find_wallet, _installer, _installer_command, _model_notes,
-               _proxy_in_the_way, _secret, _set_paid_titles, _turn_off_toolsets, shinjuku)
+from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEFAULT_BASE_URL, NAMES, OLD_WALLET, OUTSIDE_TOOLSETS, PROXY_WORDS,
+               USER_SAID_NO, WALLET_PAGE, _app_name, _child_env, _fetch_installer, _find_wallet, _installer, _installer_command,
+               _installer_env, _proxy_in_the_way, _row, _secret, _set_paid_titles, _turn_off_toolsets, _usdc, shinjuku)
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +35,8 @@ STEPS = ("Install the wallet", "Set up your wallet", "Allow Hermes", "Choose a m
 INSTALL, SETUP, ALLOW, MODEL, MONEY = range(len(STEPS))
 INSTALL_SECONDS, CALL_SECONDS, ALLOW_SECONDS = 1800, 900, 300
 START_USDC = "0.30"
-QUESTION_SECONDS, MONEY_SECONDS = 1800, 7200
+QUESTION_SECONDS, MONEY_SECONDS, OPEN_SECONDS = 1800, 7200, 120
+MONEY_WORDS = "This page goes on by itself when your USDC is in your wallet's private balance. That takes a few minutes after you send it."
 CHAT_WORDS = " For another folder, cancel and tell me which one."  # the wallet's words for a chat; here the list is all there is
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ALLOW_QUESTION = ("Allow Hermes to use your private AI?\nHermes then pays for each answer from your wallet, with no question before it. "
@@ -43,17 +47,54 @@ class Stop(Exception):
     """The script ends here; its text is what the person reads."""
 
 
+def _start(command: list[str], env: dict[str, str], **pipes: Any) -> subprocess.Popen:
+    """A program with no window, in a group of its own, so that _end reaches what it started too."""
+    return subprocess.Popen(command, env=env, creationflags=NO_WINDOW, start_new_session=sys.platform != "win32", **pipes)
+
+
+def _end(process: subprocess.Popen) -> None:
+    """Ends a program and everything under it. On Windows the wallet's command is a .cmd file with the wallet below it."""
+    try:
+        if sys.platform == "win32":
+            taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+            subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"], check=False, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, creationflags=NO_WINDOW)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("shinjuku-ai: the program was not ended: %s", type(exc).__name__)
+
+
+def _finish(command: list[str], env: dict[str, str], seconds: float, errors: int) -> tuple[int | None, str]:
+    """Runs a program to its end: its exit code (None when it did not start or took too long) and its output."""
+    try:
+        process = _start(command, env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+    except OSError as exc:
+        logger.warning("shinjuku-ai: the program did not start: %s", type(exc).__name__)
+        return None, ""
+    try:
+        output, _ = process.communicate(timeout=seconds)
+        return process.returncode, output.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        _end(process)
+        logger.warning("shinjuku-ai: the program took too long and was ended")
+        return None, ""
+
+
 class Wallet:
     """``shinjuku mcp`` as a child program. The wallet's own questions go to ``ask(message, schema)``."""
 
     def __init__(self, command: str, ask: Any, withdraw: Any) -> None:
         self._ask, self._withdraw = ask, withdraw
         self._ids, self._lock, self._waiting = 0, threading.Lock(), {}
-        self._process = subprocess.Popen([command, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                         env=_child_env(), creationflags=NO_WINDOW)
+        self._process = _start([command, "mcp"], _child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         threading.Thread(target=self._read, name="shinjuku-wallet", daemon=True).start()
-        self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {"elicitation": {}},
-                                    "clientInfo": {"name": "shinjuku-ai-page", "version": "1"}}, 120)
+        try:
+            self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {"elicitation": {}},
+                                        "clientInfo": {"name": "shinjuku-ai-page", "version": "1"}}, OPEN_SECONDS)
+        except BaseException:
+            self.close()
+            raise
         self._send({"method": "notifications/initialized"})
 
     def _send(self, message: dict) -> None:
@@ -132,7 +173,7 @@ class Wallet:
             self._process.stdin.close()
             self._process.wait(15)
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            self._process.kill()
+            _end(self._process)
 
 
 class Setup:
@@ -144,9 +185,10 @@ class Setup:
         self._form: dict | None = None
         self._reply: Any = None
         self._kept: tuple | None = None
+        self._declined = False
         self._later = threading.Event()
         self._command = ""  # one wallet for the whole script: the one found or installed at its start
-        self._ready = (0.0, False)
+        self._allowed = (0.0, False)
         self._shown: dict = {"state": "idle", "step": INSTALL, "say": "", "detail": "", "money": None}
 
     # What the page reads and sends
@@ -155,9 +197,10 @@ class Setup:
         with self._lock:
             form = {k: v for k, v in self._form.items() if k != "number"} if self._form else None
             shown = {**self._shown, "steps": STEPS, "form": form}
-        if shown["state"] == "idle":
-            shown.update(ready=self._is_ready(), installed=bool(_find_wallet()), installable=_installer() is not None,
-                         mac=sys.platform == "darwin", page=WALLET_PAGE)
+        if shown["state"] in ("idle", "done"):
+            model, private = _model_in_use()
+            shown.update(allowed=self._is_allowed(), model=model, private=private, installed=bool(_find_wallet()),
+                         installable=_installer() is not None, mac=sys.platform == "darwin", page=WALLET_PAGE)
         return shown
 
     def start(self, only: str) -> None:
@@ -179,6 +222,7 @@ class Setup:
             kept = {name: value for name, value in content.items() if name in fields and isinstance(value, (bool, str))}
             result = {"action": "accept", "content": kept} if accept else {"action": "decline"}
             reply, self._reply, self._form = self._reply, None, None
+            self._declined = not accept
             if reply is None:  # the wallet closed its question before the person was ready: _call asks it again
                 self._kept = (form["message"], form["schema"], result)
         if reply:
@@ -192,7 +236,7 @@ class Setup:
         """Back to the first screen after the end."""
         with self._lock:
             if not (self._thread and self._thread.is_alive()):
-                self._ready = (0.0, False)
+                self._allowed = (0.0, False)
                 self._show(state="idle", step=INSTALL, say="", detail="", money=None)
 
     # The script
@@ -201,13 +245,14 @@ class Setup:
         with self._lock:
             self._shown.update(changes)
 
-    def _is_ready(self) -> bool:
-        read_at, ready = self._ready
+    def _is_allowed(self) -> bool:
+        """True when the wallet's address answers the key that Hermes holds."""
+        read_at, allowed = self._allowed
         if time.monotonic() - read_at > 15:
             key = _secret("SHINJUKU_API_KEY")
-            ready = bool(key and shinjuku.fetch_models(api_key=key, timeout=2.0))
-            self._ready = (time.monotonic(), ready)
-        return ready
+            allowed = bool(key and shinjuku.fetch_models(api_key=key, timeout=2.0))
+            self._allowed = (time.monotonic(), allowed)
+        return allowed
 
     def _put_form(self, message: str, schema: dict, number: Any, reply: Any, yes: str = "Continue", no: str = "Not now") -> None:
         message = message.replace(CHAT_WORDS, "")
@@ -219,8 +264,10 @@ class Setup:
                 self._form = {"id": self._form["id"] if same else uuid.uuid4().hex, "number": number, "message": message,
                               "schema": schema, "yes": yes, "no": no}
                 self._reply = reply
-        if kept:  # the person answered this same question a moment ago
-            reply(kept[2])
+        if kept:
+            # The person answered this same question a moment ago. The wallet takes a no in under half a second as "this app
+            # did not show the question" and drops a typed address then, so the answer waits a little.
+            threading.Timer(1.5, reply, (kept[2],)).start()
 
     def _close_question(self, number: Any) -> None:
         """The wallet waits no longer. The question stays on the page, and _call asks the wallet for it again."""
@@ -251,7 +298,10 @@ class Setup:
         """The plugin's own question, in the same form. The fields after a yes, None after a no."""
         answer: queue.Queue = queue.Queue(1)
         self._put_form(message, schema or {"properties": {}}, None, answer.put, **buttons)
-        result = answer.get()
+        try:
+            result = answer.get(timeout=QUESTION_SECONDS)
+        except queue.Empty:
+            raise Stop("You did not answer, so nothing was changed at this step.") from None
         return result["content"] if result["action"] == "accept" else None
 
     def _run(self, only: str) -> None:
@@ -268,25 +318,27 @@ class Setup:
                 if "shinjuku_setup" in wallet.tools():
                     self._set_up(wallet)
                 if only == "money":
-                    self._add_money(wallet)
+                    self._add_money(wallet, empty=False)
                 else:
                     key, money = self._allow()
                     self._choose_model(key)
                     if money != "ready":
-                        self._add_money(wallet)
-            say = ("Hermes can use your private AI. Add USDC before your first question: press Add money on this page." if self._later.is_set()
-                   else "Your USDC is in your wallet." if only == "money" else "Shinjuku private AI is ready in Hermes.")
+                        self._add_money(wallet, empty=True)
             state = "done"
+            say = ("" if only == "model" or (only == "money" and self._later.is_set())
+                   else "Press Add money before your first question: it pays for the answer." if self._later.is_set()
+                   else "Your USDC is in your wallet.")
         except Stop as stop:
             state, say = "stopped", str(stop)
         except Exception as exc:  # the page must never wait for a script that ended
             logger.warning("shinjuku-ai: the setup page stopped: %s", type(exc).__name__)
-            state, say = "stopped", f"Setup stopped because of a fault ({type(exc).__name__}). Try again."
+            state, say = "stopped", "Setup stopped because of a fault in this plugin. Try again."
         if wallet:
             wallet.close()
         # Last, because the next click starts the script only when this one has ended.
         with self._lock:
             self._form = self._reply = self._kept = self._thread = None
+            self._allowed = (0.0, False)
             self._show(state=state, say=say, detail="", money=None)
 
     def _install(self, update: bool) -> str:
@@ -302,16 +354,11 @@ class Setup:
             raise Stop(f"{problem} Nothing was changed.")
         self._show(say=f"Installing the Shinjuku wallet, version {version}. This can take a few minutes.")
         with tempfile.TemporaryDirectory(prefix="shinjuku-install-", ignore_cleanup_errors=True) as folder:
-            try:
-                ended = subprocess.run(_installer_command(folder, url, body), env=_child_env(SHINJUKU_NO_SETUP="1"), check=False,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                       timeout=INSTALL_SECONDS, creationflags=NO_WINDOW)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise Stop("The wallet's installer did not finish. Try again.") from exc
+            code, output = _finish(_installer_command(folder, url, body), _installer_env(), INSTALL_SECONDS, subprocess.STDOUT)
         command = _find_wallet(just_installed=True)
-        if ended.returncode != 0 or not command:
-            last = [line.strip() for line in ended.stdout.decode("utf-8", "replace").splitlines() if line.strip()][-2:]
-            raise Stop("The wallet's installer did not finish. " + re.sub(r"\x1b\[[0-9;]*m", "", " ".join(last))[:400])
+        if code != 0 or not command:
+            last = [line.strip() for line in output.splitlines() if line.strip()][-2:]
+            raise Stop("The wallet's installer did not finish. " + (re.sub(r"\x1b\[[0-9;]*m", "", " ".join(last))[:400] or "Try again."))
         return command
 
     def _set_up(self, wallet: Wallet) -> None:
@@ -363,6 +410,9 @@ class Setup:
             break
         if code not in (ALLOWED, ALLOWED_NO_MONEY):
             raise Stop("Nothing was changed in Hermes: you answered no." if code == USER_SAID_NO
+                       else ("Too many Hermes profiles may use your wallet now. To end one, type in a terminal, with that profile's "
+                             f"name: shinjuku infer allow --app {_app_name()} --remove")
+                       if answer.get("error") == "allow_list_full"
                        else "Your wallet could not start its private AI, so nothing was changed in Hermes. Try again.")
         if key != kept:
             from hermes_cli.config import save_env_value_secure
@@ -373,17 +423,12 @@ class Setup:
     def _allow_call(self, key: str) -> tuple[int | None, dict]:
         """``infer allow`` with the person's yes from the page: its exit code and its one JSON line."""
         line = [self._command, "infer", "allow", "--app", _app_name(), "--key-sha256", hashlib.sha256(key.encode("ascii", "replace")).hexdigest()]
+        code, output = _finish([*line, "--yes", "--json"], _child_env(), ALLOW_SECONDS, subprocess.DEVNULL)
         try:
-            ended = subprocess.run([*line, "--yes", "--json"], env=_child_env(), check=False, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ALLOW_SECONDS, creationflags=NO_WINDOW)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            logger.warning("shinjuku-ai: the wallet did not answer: %s", type(exc).__name__)
-            return None, {}
-        try:
-            answer = json.loads(ended.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+            answer = json.loads(output.strip().splitlines()[-1])
         except (ValueError, IndexError):
             answer = {}
-        return ended.returncode, answer if isinstance(answer, dict) else {}
+        return code, answer if isinstance(answer, dict) else {}
 
     def _choose_model(self, key: str) -> None:
         from hermes_cli.config import read_raw_config
@@ -398,7 +443,6 @@ class Setup:
             time.sleep(1)
         if not models:
             raise Stop("Your wallet gave no list of models just now, so no model was chosen. Wait a minute, then try again.")
-        notes = _model_notes(models)
         config = read_raw_config()
         agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
         off = agent.get("disabled_toolsets") or []
@@ -409,7 +453,7 @@ class Setup:
             "Choose the model that answers you in Hermes.\nThis signs out another provider that is active in Hermes now.",
             {"properties": {
                 "model": {"type": "string", "title": "Model", "enum": models, "default": now if now in models else models[0],
-                          "enumNames": [notes.get(model) or model for model in models]},
+                          "enumNames": [_model_words(model) for model in models]},
                 "free_titles": {"type": "boolean", "title": "Free chat titles", "default": True,
                                 "description": "Hermes names each chat from your first words. Off: Hermes pays the model for a title."},
                 **({"outside_off": {"type": "boolean", "title": "Turn off Hermes's web search and other outside tools", "default": False,
@@ -423,7 +467,7 @@ class Setup:
         if chosen.get("outside_off") is True and off is not None:
             _turn_off_toolsets(off + [name for name in OUTSIDE_TOOLSETS if name not in off])
 
-    def _add_money(self, wallet: Wallet) -> None:
+    def _add_money(self, wallet: Wallet, empty: bool) -> None:
         """The wallet's one-time address (it asks for a backup first), then its balance until money is there or the person goes on."""
         self._show(step=MONEY, say="Getting an address for your money…", detail="")
         before = _usdc_atoms(wallet.call("wallet_balance"))
@@ -431,31 +475,52 @@ class Setup:
         until = time.monotonic() + QUESTION_SECONDS
         while (answer.get("ok") and not answer.get("depositAddress") and answer.get("requestId") and time.monotonic() < until
                and not self._later.wait(5)):
-            self._show(say=str(answer.get("say") or ""))
             answer = wallet.call("wallet_add_funds", {"request_id": answer["requestId"]})
         if self._later.is_set():
             return
-        if answer.get("error") == "backup_needed":
+        if answer.get("error") == "backup_needed" and self._declined:
             raise Stop("Your wallet gives an address for money after its backup. Your setup is kept: press Back, then Add money, when you are ready.")
         if not answer.get("depositAddress"):
             raise Stop(str(answer.get("say") or "The wallet gave no address. Try again."))
-        self._show(say=f"Send about {START_USDC} USDC on Solana to this address, from any wallet or exchange. It pays for your answers.",
-                   detail="This page goes on by itself when your USDC is in your private balance. That takes a few minutes after you send it.",
-                   money={"address": answer["depositAddress"], "picture": answer.get("picture")})
+        self._show(say=(f"Send about {START_USDC} USDC to this address, from any wallet or exchange. Choose the network Solana: on another "
+                        "network the money does not arrive. It pays for your answers."),
+                   detail=MONEY_WORDS, money={"address": answer["depositAddress"], "picture": answer.get("picture")})
         until = time.monotonic() + MONEY_SECONDS
         while not self._later.wait(10):
             if time.monotonic() > until:
                 self._later.set()
                 return
             now = _usdc_atoms(wallet.call("wallet_balance"))
-            if now > before:
+            self._show(detail=MONEY_WORDS if now is not None else "Your wallet does not know its balance yet. This page asks again.")
+            if now is None:
+                continue
+            if now > 0 and (empty or (before is not None and now > before)):
                 return
             before = now
 
 
-def _usdc_atoms(balance: dict) -> int:
-    text = str(balance.get("balanceAtomic") or "0")
-    return int(text) if text.isascii() and text.isdigit() else 0
+def _usdc_atoms(balance: dict) -> int | None:
+    """The private balance in millionths of a USDC; None when the wallet does not know it now."""
+    text = balance.get("balanceAtomic") if balance.get("ok") else None
+    return int(text) if isinstance(text, str) and text.isascii() and text.isdigit() else None
+
+
+def _model_words(model: str) -> str:
+    """A model in the page's list: its plain name and the wallet's own price."""
+    row = _row(model) or {}
+    price = f"a short question costs up to {_usdc(row['price'])} USDC" if row.get("price") is not None else "no price from your wallet now"
+    return f"{row.get('name') or model}: {price}"
+
+
+def _model_in_use() -> tuple[str, bool]:
+    """The model that Hermes's own settings name for a new chat, and whether it goes to the Shinjuku wallet."""
+    from hermes_cli.config import read_raw_config
+
+    model = read_raw_config().get("model")
+    if not isinstance(model, dict):
+        return (model if isinstance(model, str) else ""), False
+    name = str(model.get("default") or "")
+    return name, bool(name) and str(model.get("provider") or "").strip().lower() in NAMES
 
 
 _setups: dict[str, Setup] = {}
