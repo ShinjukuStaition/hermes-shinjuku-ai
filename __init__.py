@@ -1017,19 +1017,19 @@ def _run(command: list[str], **more: str) -> int | None:
 
 def _app_name() -> str:
     """The name under which the wallet keeps its yes: one for each Hermes profile, because each profile has its own key."""
-    from hermes_cli.profiles import get_active_profile_name
+    from hermes_constants import get_default_hermes_root, get_hermes_home
 
-    profile = get_active_profile_name()
-    return "hermes" if profile == "default" else f"hermes-{profile}"
+    home = get_hermes_home().resolve()
+    if home == get_default_hermes_root().resolve():
+        return "hermes"
+    return f"hermes-{home.name}" if home.parent.name == "profiles" else "hermes-custom"
 
 
 def _allowed_by_wallet(key: str) -> int | None:
     """Asks the wallet to let this Hermes use its private AI; installs the wallet first when the user says yes.
 
     The wallet gets only the SHA-256 of the key and asks the user itself. ALLOWED or ALLOWED_NO_MONEY after a yes, else None."""
-    from hermes_cli.setup import is_noninteractive
-
-    if is_noninteractive() or not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if os.environ.get("HERMES_NONINTERACTIVE") or not (sys.stdin.isatty() and sys.stdout.isatty()):
         _say("This step asks you questions, so it needs a terminal. Nothing was changed. Type hermes model in a terminal.")
         return None
     digest = hashlib.sha256(key.encode("ascii", "replace")).hexdigest()
