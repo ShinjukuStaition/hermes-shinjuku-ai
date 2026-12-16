@@ -1,4 +1,4 @@
-In the Hermes app: open **Shinjuku private AI** in the side menu and press **Set up for me**.
+In the Hermes app: open **Hermes Market** → **Installed**, turn on **Shinjuku private AI**, and press **Set up for me** on its page.
 
 In a terminal: type `hermes model` and choose **Shinjuku private AI**.
 

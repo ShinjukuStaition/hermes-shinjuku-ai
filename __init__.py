@@ -809,8 +809,8 @@ OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen"
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
 # "video analysis" and "connected apps" are this plugin's words).
 # Each menu row shows the wallet's own price for a short question paid on its own (the address's pricing) and its ZDR
-# state, and the title above the list says what that price is; no table here, because a number measured on one day and in one payment way goes stale. PRICE_AFTER, printed
-# after the pick, says what a Hermes question costs: Hermes's menu has no line under the list (Hermes 0.23.6).
+# state, and the title above the list says what that price is. PRICE_AFTER, printed after the pick, says what a Hermes question
+# costs: Hermes's menu has no line under the list (Hermes 0.23.6).
 # DEEPSEEK_IN_HERMES: our own payments of 5 to 16 December 2026 for one short question in a new chat, 0.002666 to 0.007101 USDC.
 DEEPSEEK_IN_HERMES = "Our short first questions to DeepSeek (V4.1 Flash) in Hermes cost 0.003 to 0.007 USDC each in December 2026."
 PRICE_AFTER = ("The prices in the list are your wallet's prices for a short question outside Hermes. Hermes sends its tools and "

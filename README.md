@@ -2,7 +2,7 @@
 
 ![Shinjuku: private AI models in Hermes](docs/hermes-ai-card.png)
 
-Private AI models in Hermes, paid per question in USDC from your own Shinjuku wallet on this computer: no account and no card. USDC is a digital dollar: 1 USDC is worth about 1 US dollar. A first question to DeepSeek in a new chat cost 0.006 USDC paid from the balance on 5 December 2026, and 0.0027 USDC paid from the AI credit on 6 December 2026.
+Private AI models in Hermes, paid per question in USDC from your own Shinjuku wallet on this computer: no account and no card. USDC is a digital dollar: 1 USDC is worth about 1 US dollar. Our short first questions to DeepSeek (V4.1 Flash) in Hermes cost 0.003 to 0.007 USDC each in December 2026.
 
 For Linux and Windows, with Hermes Agent 0.23.6 or newer. Not for macOS: the Shinjuku wallet does not run there yet.
 
@@ -26,6 +26,8 @@ Tested on Windows only until now. On Linux, use the terminal steps below.
 8. Press **Start a chat**.
 
 You type no key and need no terminal.
+
+If you installed the plugin in a terminal, Hermes keeps its page in the app off until you turn it on: open **Hermes Market** → **Installed**, and turn on **Shinjuku private AI**. The page then opens.
 
 ### In a terminal
 
