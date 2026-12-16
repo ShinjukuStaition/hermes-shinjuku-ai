@@ -11,6 +11,7 @@ const ID = 'shinjuku-ai'
 const PATH = '/shinjuku-ai'
 const MARKET = '/capabilities'
 const STAY = 5
+const YES_BOXES = ['confirm', 'direct'] // "direct": the setup files straight from Shinjuku's site, on a network that blocks Tor
 const quiet = 'text-sm text-muted-foreground whitespace-pre-line'
 const box = 'flex flex-col gap-4 rounded-lg border border-border p-4'
 const row = (...children) => jsxs('div', { className: 'flex flex-wrap items-center gap-2', children })
@@ -53,13 +54,14 @@ function Question({ form, send }) {
   const fields = Object.entries(form.schema.properties || {})
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(([name, field]) => [name, field.default])))
   const [first, ...rest] = form.message.split('\n')
-  // A wallet question has its own yes box ("confirm"): the button is that yes. Its setup also offers a private AI tool for
+  // A wallet question has its own yes box (YES_BOXES): the button is that yes. Its setup also offers a private AI tool for
   // the app that asks ("privateInference", off by default): this page sets up the private AI itself, so it stays off.
-  const shown = fields.filter(([name]) => name !== 'confirm' && name !== 'privateInference')
+  const shown = fields.filter(([name]) => !YES_BOXES.includes(name) && name !== 'privateInference')
   const missing = (form.schema.required || []).some(name => name !== 'confirm' && (values[name] === undefined || values[name] === ''))
   const accept = () => {
     const content = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined && value !== ''))
-    send('/answer', { form: form.id, accept: true, content: 'confirm' in values ? { ...content, confirm: true } : content })
+    for (const name of YES_BOXES) if (name in values) content[name] = true
+    send('/answer', { form: form.id, accept: true, content })
   }
   return jsxs('div', {
     className: box,

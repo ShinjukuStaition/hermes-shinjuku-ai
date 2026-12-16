@@ -274,6 +274,9 @@ class Setup:
 
     def _put_form(self, message: str, schema: dict, number: Any, reply: Any, yes: str = "Continue", no: str = "Not now") -> None:
         message = message.replace(CHAT_WORDS, "")
+        if number is not None and list(schema.get("properties") or {}) == ["direct"]:
+            # The wallet's question on a network that blocks Tor: a no does not stop setup, its files then come over Tor.
+            yes, no = "Yes, from Shinjuku's site", "No, over Tor (slow)"
         with self._lock:
             kept, self._kept = self._kept, None
             if not kept or kept[:2] != (message, schema):
@@ -292,6 +295,13 @@ class Setup:
         with self._lock:
             if self._form and self._form["number"] == number:
                 self._reply = None
+
+    def _drop_closed_question(self) -> None:
+        """Setup went on without an answer: a question that the wallet closed leaves the page, and a late answer counts for nothing."""
+        with self._lock:
+            if self._form and self._form["number"] is not None and self._reply is None:
+                self._form = None
+            self._kept = None
 
     def _call(self, wallet: Wallet, tool: str, arguments: dict | None = None) -> dict:
         """A wallet tool that can ask the person. The wallet waits less than a minute in one call, so the call goes again as
@@ -397,6 +407,8 @@ class Setup:
                 continue
             if answer.get("stage") == "done":
                 break
+            if answer.get("stage") != "confirming":
+                self._drop_closed_question()
             progress = answer.get("progress")
             self._show(say=str(answer.get("say") or "Setting up your wallet…"), detail=progress if isinstance(progress, str) else "")
             time.sleep(2)
