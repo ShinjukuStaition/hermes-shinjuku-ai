@@ -14,7 +14,7 @@ For Linux and Windows, with Hermes Agent 0.23.6 or newer. Not for macOS: the Shi
 
 ### In the Hermes app
 
-Tested on Windows only until now. On Linux, use the terminal steps below.
+On Linux, Hermes has no app to download. Install Hermes, then type `hermes desktop`: it builds the app and opens it. On Ubuntu, type `sudo apt install build-essential` first; without it, the build stops with "not found: make". We tested this page on Windows 11 and on Ubuntu 24.04.
 
 1. Open **Hermes Market** in the app's side menu, search for `shinjuku`, and install **shinjuku-ai**.
 2. The page **Shinjuku private AI** opens by itself. It also stays in the side menu. Press **Set up for me**. The wallet installs and starts.

@@ -632,6 +632,12 @@ def _key_is_refused() -> bool:
         return _key_refused
 
 
+def _address_is_down() -> bool:
+    """True when nothing listened at the wallet's address at the last read of its list. A slow answer is not "down"."""
+    with _lock:
+        return _address_down
+
+
 def _price_atomic(pricing: Any) -> int | None:
     """The wallet's quote for a short question, in USDC millionths (the address's pricing.quoted_price_atomic)."""
     value = pricing.get("quoted_price_atomic") if isinstance(pricing, dict) else None
@@ -811,7 +817,7 @@ OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen"
 # Each menu row shows the wallet's own price for a short question paid on its own (the address's pricing) and its ZDR
 # state, and the title above the list says what that price is. PRICE_AFTER, printed after the pick, says what a Hermes question
 # costs: Hermes's menu has no line under the list (Hermes 0.23.6).
-# DEEPSEEK_IN_HERMES: our own payments of 5 to 16 December 2026 for one short question in a new chat, 0.002666 to 0.007317 USDC.
+# DEEPSEEK_IN_HERMES: our own payments of 5 to 16 December 2026 for one short question in a new chat, 0.002504 to 0.007317 USDC.
 DEEPSEEK_IN_HERMES = "Our short first questions to DeepSeek (V4.1 Flash) in Hermes cost 0.003 to 0.007 USDC each in December 2026."
 PRICE_AFTER = ("The prices in the list are your wallet's prices for a short question outside Hermes. Hermes sends its tools and "
                f"instructions with each question, so an answer in Hermes usually costs more. {DEEPSEEK_IN_HERMES} Your wallet checks "

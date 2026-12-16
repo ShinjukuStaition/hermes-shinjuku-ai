@@ -191,8 +191,8 @@ function Page({ ctx, scope }) {
   }
   const running = data?.state === 'running'
   const again = running || !data ? null : data.state
-  return jsxs('div', {
-    className: 'mx-auto flex h-full w-full max-w-2xl flex-col gap-4 overflow-y-auto p-6',
+  const page = jsxs('div', {
+    className: 'mx-auto flex w-full max-w-2xl flex-col gap-4 p-6',
     children: [
       jsx('h2', { className: 'text-lg font-medium', children: 'Shinjuku private AI' }),
       !data && jsx('p', { className: quiet, children: query.error ? 'This page cannot reach the plugin in Hermes yet. Wait a minute.' : 'Loading…' }),
@@ -224,6 +224,7 @@ function Page({ ctx, scope }) {
       })
     ]
   })
+  return jsx('div', { className: 'h-full w-full overflow-y-auto', children: page })
 }
 
 function Scoped({ ctx }) {

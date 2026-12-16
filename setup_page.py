@@ -26,11 +26,13 @@ from pathlib import Path
 from typing import Any
 
 from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEEPSEEK_IN_HERMES, DEFAULT_BASE_URL, NAMES, OLD_WALLET, PROXY_WORDS,
-               USER_SAID_NO, WALLET_PAGE, _app_name, _child_env, _fetch_installer, _find_wallet, _installer, _installer_command,
+               USER_SAID_NO, WALLET_PAGE, _address_is_down, _app_name, _child_env, _fetch_installer, _find_wallet, _installer, _installer_command,
                _installer_env, _key_is_refused, _price_words, _proxy_in_the_way, _row, _secret, _set_paid_titles, _titles_are_paid,
                _tools_still_on, _turn_off_outside_tools, shinjuku)
 
 logger = logging.getLogger(__name__)
+
+SLOW_S = 60.0  # the page says that the wallet gives no answer when its reads stay slow for this long
 
 STEPS = ("Install the wallet", "Set up your wallet", "Allow Hermes", "Choose a model", "Add money")
 INSTALL, SETUP, ALLOW, MODEL, MONEY = range(len(STEPS))
@@ -190,6 +192,8 @@ class Setup:
         self._later = threading.Event()
         self._command = ""  # one wallet for the whole script: the one found or installed at its start
         self._allowed = (0.0, False)
+        self._answered = False  # the address gave its list at least once, and no refusal or stop came after it
+        self._slow_since: float | None = None
         self._shown: dict = {"state": "idle", "step": INSTALL, "say": "", "detail": "", "money": None}
 
     # What the page reads and sends
@@ -249,13 +253,24 @@ class Setup:
             self._shown.update(changes)
 
     def _is_allowed(self) -> bool:
-        """True when the wallet's address answers the key that Hermes holds."""
+        """True when the wallet's address answers the key that Hermes holds. The wallet can be slow for a moment, for example
+        when it reads its list over Tor again: after a good answer, slow reads of less than SLOW_S change nothing."""
         read_at, allowed = self._allowed
-        if time.monotonic() - read_at > 15:
+        if time.monotonic() - read_at > (15 if allowed and self._slow_since is None else 2):
             key = _secret("SHINJUKU_API_KEY")
-            allowed = bool(key and shinjuku.fetch_models(api_key=key, timeout=2.0))
+            if key and shinjuku.fetch_models(api_key=key, timeout=5.0):  # Windows needs about 2 s to refuse a connection
+                allowed = self._has_answered()
+            elif not key or _key_is_refused() or _address_is_down():
+                allowed, self._answered, self._slow_since = False, False, None
+            else:
+                self._slow_since = self._slow_since or time.monotonic()
+                allowed = self._answered and time.monotonic() - self._slow_since < SLOW_S
             self._allowed = (time.monotonic(), allowed)
         return allowed
+
+    def _has_answered(self) -> bool:
+        self._answered, self._slow_since = True, None
+        return True
 
     def _put_form(self, message: str, schema: dict, number: Any, reply: Any, yes: str = "Continue", no: str = "Not now") -> None:
         message = message.replace(CHAT_WORDS, "")
@@ -444,6 +459,7 @@ class Setup:
         for _ in range(ADDRESS_TRIES):
             models = shinjuku.fetch_models(api_key=key)
             if models:
+                self._has_answered()
                 return models
             time.sleep(1)
         raise Stop("Your wallet gave no list of models just now, so Hermes keeps its model. Wait a minute, then try again.")
