@@ -1,8 +1,10 @@
 // Shinjuku private AI: the plugin's page in the Hermes app. PROOF ONLY (2026-12-16): one button, one checked download.
-import { Button, host, ListRow, pluginSettingsHref, useQuery } from '@hermes/plugin-sdk'
+import { Button, host, ListRow, ROUTES_AREA, SIDEBAR_NAV_AREA, useQuery } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'shinjuku-ai'
+const PATH = '/shinjuku-ai'
+const MARKET = '/capabilities'
 const mb = bytes => `${(bytes / 1e6).toFixed(1)} MB`
 
 function Page({ ctx }) {
@@ -50,15 +52,34 @@ function Page({ ctx }) {
   })
 }
 
+// Once, right after the install, the page opens by itself, so the user sees what to do next. The app's install dialog
+// goes to the plugin list when it ends, which can be after this page opened: then the page opens one more time.
+function openAfterInstall(ctx) {
+  let tries = 0
+  let opened = false
+  const stop = ctx.setInterval(() => {
+    const here = window.location.hash.replace(/^#/, '')
+    if (!opened || here.startsWith(MARKET)) {
+      host.navigate(PATH)
+      if (opened) {
+        stop()
+      }
+      opened = true
+    } else if (++tries > 60 || !here.startsWith(PATH)) {
+      stop()
+    }
+  }, 1000)
+}
+
 export default {
   id: ID,
   name: 'Shinjuku private AI',
   register(ctx) {
-    ctx.registerSettingsPage?.({ id: 'settings', title: 'Shinjuku private AI', icon: 'lock', render: () => jsx(Page, { ctx }) })
-    // Once, right after the install: the user sees what to do next and does not have to look for this page.
+    ctx.register({ id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(Page, { ctx }) })
+    ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PATH, label: 'Shinjuku private AI', codicon: 'lock' } })
     if (!ctx.storage.get('opened', false)) {
       ctx.storage.set('opened', true)
-      ctx.setTimeout(() => host.navigate(pluginSettingsHref(ID)), 800)
+      openAfterInstall(ctx)
     }
   }
 }
