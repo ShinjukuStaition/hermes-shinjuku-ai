@@ -947,17 +947,16 @@ def _ask_about_title_payment() -> None:
     if before is None:
         return
     if before:
-        if not prompt_yes_no("Use a free chat title made from your first words, instead of a paid one?", default=True,
-                             description="Otherwise Hermes pays the model at least once for a short title for each new chat."):
-            _say(f"Chat titles stay paid: each new chat pays the model at least once for its title. {again}")
-            return
-        paid, said = False, f"Saved: Hermes now names each chat from your first words, with no payment. {again}"
+        paid = not prompt_yes_no("Use a free chat title made from your first words, instead of a paid one?", default=True,
+                                 description="Otherwise Hermes pays the model at least once for a short title for each new chat.")
+        said = (f"Chat titles stay paid: each new chat pays the model at least once for its title. {again}" if paid
+                else f"Saved: Hermes now names each chat from your first words, with no payment. {again}")
     else:
-        if prompt_yes_no("Keep the free chat titles made from your first words?", default=True,
-                         description="If you answer no, Hermes pays the model at least once for a short title for each new chat."):
-            _say(f"Chat titles stay free. {again}")
-            return
-        paid, said = True, f"Saved: Hermes now pays the model at least once for a short title for each new chat. {again}"
+        paid = not prompt_yes_no("Keep the free chat titles made from your first words?", default=True,
+                                 description="If you answer no, Hermes pays the model at least once for a short title for each new chat.")
+        said = (f"Saved: Hermes now pays the model at least once for a short title for each new chat. {again}" if paid
+                else f"Chat titles stay free. {again}")
+    # _set_paid_titles reads the setting again, also when the answer changes nothing, so these words are true at the end.
     _say(said if _set_paid_titles(paid, before) else f"The chat title setting changed while this question was open, so it was left as it is. {again}")
 
 
