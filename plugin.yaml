@@ -1,12 +1,11 @@
 name: shinjuku-ai
 kind: model-provider
-version: 1.0.6
+version: 1.1.0
 description: Shinjuku private AI - private models, paid in USDC by your own Shinjuku wallet on this computer
 author: Shinjuku Staition
 license: MIT
 requires_hermes: ">=0.23.6"
-requires_env:
+optional_env:
   - name: SHINJUKU_API_KEY
-    description: "You need the Shinjuku wallet first. No wallet yet? Press Enter now, install it from https://shinjukustaition.com/wallet and add some USDC. Then type shinjuku in a new terminal, press i and copy the key. Last, run hermes model, choose Shinjuku private AI and paste the key"
-    url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#install
+    description: "Not needed here: hermes model makes this key and your Shinjuku wallet allows it"
     secret: true

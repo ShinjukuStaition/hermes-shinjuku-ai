@@ -2,9 +2,10 @@
 
 Registers the provider ``shinjuku``. It sends chat requests to the private AI address of the user's own Shinjuku wallet on
 this computer (http://127.0.0.1:11402). The README names the states it refuses and the ones it cannot stop. The wallet pays each
-request in USDC. The plugin starts no program and keeps the wallet's model list in memory only. It writes settings only
-in ``hermes model``: your key, your model with its provider, address and chat mode and, after a yes, the outside tools it
-turns off.
+request in USDC. The wallet's model list stays in memory only. Only ``hermes model`` starts a program or writes a setting:
+after a yes it installs the wallet with an installer whose SHA-256 is fixed in installer.json, it runs the wallet's
+``infer allow``, where the wallet asks the user, and it saves your key, your model with its provider, address and chat mode
+and, after a yes, the outside tools it turns off.
 """
 from __future__ import annotations
 
@@ -16,12 +17,16 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
+import sys
+import tempfile
 import textwrap
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -51,16 +56,19 @@ LOOKUP_TIMEOUT_S = 2.0
 KEEP_S = 1800
 
 START_STEP = "type shinjuku in a terminal and press i; if it asks to start the private AI address, answer y"
-# The key is made by the wallet. A new user of 2026-12-16 had no wallet: the words named only the shinjuku command, which that
-# user did not have ("command not found"), so the first line says where the wallet comes from.
-WALLET_STEP = (
-    "This needs the Shinjuku wallet on this computer.\n"
-    "If you have it: in a new terminal, type shinjuku and press i. If it asks to start the private AI address, answer y. "
-    "Copy the key and paste it here.\n"
-    "If you do not have it: press Enter here, then\n"
-    "  1. open https://shinjukustaition.com/wallet and copy the line for your system into a terminal;\n"
-    "  2. in a new terminal, type shinjuku, press a to add some USDC, then press i to see your key;\n"
-    "  3. run hermes model again and choose Shinjuku private AI.")
+WALLET_PAGE = "https://shinjukustaition.com/wallet"
+INSTALLER_URL = re.compile(r"https://shinjukustaition\.com/wallet/[0-9a-f]{8}/install-[0-9]+\.[0-9]+\.[0-9]+\.(sh|ps1)")
+MAX_INSTALLER_BYTES = 2 * 1024 * 1024
+# The only environment names the installer and the wallet get: none of Hermes's keys.
+CHILD_ENV = frozenset("""
+    PATH HOME USER LOGNAME SHELL ZDOTDIR TMPDIR LANG LANGUAGE TZ TERM COLORTERM XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
+    DBUS_SESSION_BUS_ADDRESS HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY
+    PATHEXT SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC USERNAME USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA PROGRAMDATA
+    PROGRAMFILES TEMP TMP WT_SESSION PROCESSOR_ARCHITECTURE PROCESSOR_ARCHITEW6432
+""".split())
+# What the wallet's "infer allow" ends with. An older wallet does not know the command and ends with 2; it pays nothing.
+ALLOWED, OLD_WALLET, USER_SAID_NO, ALLOWED_NO_MONEY, NO_TERMINAL = 0, 2, 10, 11, 12
+AGAIN = "To try again, run hermes model and choose Shinjuku private AI."
 
 NAMES = ("shinjuku", "shinjuku-ai")
 PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy")
@@ -750,8 +758,7 @@ class ShinjukuProfile(ProviderProfile):
         return _usage_snapshot()
 
     def missing_credentials_hint(self) -> str | None:
-        return (f"The key comes from the Shinjuku wallet on this computer (no wallet yet: https://shinjukustaition.com/wallet). To get it, "
-                f"{START_STEP}; then run hermes auth add shinjuku.")
+        return "Type hermes model in a terminal and choose Shinjuku private AI: it connects Hermes to your Shinjuku wallet. No key to type."
 
     def request_rejection_hint(self, *, status_code: int | None, base_url: str) -> tuple[str, ...]:
         # Hermes asks every provider about every endpoint: answer only for the wallet's own address, and only when
@@ -774,7 +781,7 @@ class ShinjukuProfile(ProviderProfile):
         return DOWN_HINT
 
 
-KEY_TRIES = 3
+ADDRESS_TRIES = 10
 # What Hermes shows while nothing answers at the wallet's address, one short line each (see request_rejection_hint).
 # The plugin sees only that nothing answers: it cannot tell a stop by the user (shinjuku infer stop) from an address
 # that did not start, so the words name both. Hermes's own tries stay: a made-up refusal would stop them, but Hermes
@@ -909,13 +916,150 @@ def _ask_about_title_payment() -> None:
     _say(said)
 
 
+def _child_env(**more: str) -> dict[str, str]:
+    kept = {name: value for name, value in os.environ.items() if name.upper() in CHILD_ENV or name.upper().startswith("LC_")}
+    return {**kept, **more}
+
+
+def _find_wallet(just_installed: bool = False) -> str | None:
+    """The full path of the wallet's command: on the PATH, else where the wallet's installer puts it (a Hermes that was open
+    during the install does not have the new PATH). After an install that place comes first, because an older wallet can be on
+    the PATH. Never from the current folder."""
+    windows = sys.platform == "win32"
+    name = "shinjuku.cmd" if windows else "shinjuku"
+    folders = [Path(part) for part in os.environ.get("PATH", "").split(os.pathsep) if part]
+    local = os.environ.get("LOCALAPPDATA", "") if windows else ""
+    own = Path(local) / "Shinjuku" / "bin" if windows else Path.home() / ".local" / "bin"
+    folders.insert(0 if just_installed else len(folders), own)
+    for folder in folders:
+        command = folder / name
+        try:
+            if folder.is_absolute() and command.is_file() and (windows or os.access(command, os.X_OK)):
+                return str(command)
+        except OSError:
+            continue
+    return None
+
+
+def _installer() -> tuple[str, str, str] | None:
+    """(version, address, SHA-256) of the installer for this system from installer.json; None when there is none."""
+    if sys.platform == "darwin":
+        return None
+    kind = "ps1" if sys.platform == "win32" else "sh"
+    try:
+        listed = json.loads((Path(__file__).parent / "installer.json").read_text(encoding="utf-8"))
+        version, url, digest = str(listed["version"]), str(listed[kind]["url"]), str(listed[kind]["sha256"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not INSTALLER_URL.fullmatch(url) or not url.endswith(f"/install-{version}.{kind}") or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    return version, url, digest
+
+
+def _install_wallet(update: bool) -> bool:
+    """Installs or updates the wallet after a yes. True when the installer ended well."""
+    from hermes_cli.setup import prompt_yes_no
+
+    found = _installer()
+    if sys.platform == "darwin":
+        _say(f"The Shinjuku wallet does not run on macOS yet. Nothing was changed. Its page: {WALLET_PAGE}")
+        return False
+    if found is None:
+        _say(f"This needs {'a newer' if update else 'the'} Shinjuku wallet on this computer. Install it from {WALLET_PAGE}, then run "
+             "hermes model again. Nothing was changed.")
+        return False
+    version, url, digest = found
+    place = "%LOCALAPPDATA%\\Shinjuku" if sys.platform == "win32" else "~/.local/share/shinjuku, with the command in ~/.local/bin"
+    words = (f"{'Your Shinjuku wallet is too old for this.' if update else 'This needs the Shinjuku wallet on this computer.'} "
+             "The wallet holds your USDC and pays for each answer. It is a separate program by Shinjuku, and its code is not public.\n"
+             "With your yes, Hermes:\n"
+             f"  - downloads the wallet's installer, version {version}, from shinjukustaition.com, checks its SHA-256 and runs it;\n"
+             f"  - the installer puts the wallet and its own Node.js in {place};\n"
+             "  - then the wallet asks you its own questions in this window, and it asks before Hermes may use it.\n"
+             "To remove it later, type shinjuku uninstall. Removing this plugin does not remove the wallet or your money.")
+    _say(words)
+    if not prompt_yes_no("Update the Shinjuku wallet now?" if update else "Install the Shinjuku wallet now?", False, _wrapped(words)):
+        _say(f"Nothing was changed. {AGAIN}")
+        return False
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "hermes-shinjuku-ai"}), timeout=60) as response:
+            body = response.read(MAX_INSTALLER_BYTES + 1)
+    except (OSError, ValueError) as exc:
+        logger.debug("shinjuku-ai: the installer was not downloaded: %s", type(exc).__name__)
+        _say(f"The wallet's installer did not download, so nothing was changed. Check your internet connection. {AGAIN}")
+        return False
+    if len(body) > MAX_INSTALLER_BYTES or not hmac.compare_digest(hashlib.sha256(body).hexdigest(), digest):
+        _say(f"The wallet's installer is not the one this plugin knows (its SHA-256 differs), so it was not run. Nothing was "
+             f"changed. You can install the wallet from {WALLET_PAGE}.")
+        return False
+    with tempfile.TemporaryDirectory(prefix="shinjuku-install-") as folder:
+        script = Path(folder) / url.rsplit("/", 1)[1]
+        script.write_bytes(body)
+        if sys.platform == "win32":
+            shell = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            command = [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+        else:
+            command = ["/bin/sh", str(script)]
+        code = _run(command, SHINJUKU_NO_SETUP="1")
+    if code != 0:
+        _say(f"The wallet's installer did not finish (its text is above). {AGAIN}")
+    return code == 0
+
+
+def _run(command: list[str], **more: str) -> int | None:
+    """Runs a program in the user's own terminal, so that it can ask the user. Its exit code; None when it did not run."""
+    try:
+        return subprocess.run(command, env=_child_env(**more), check=False).returncode
+    except (OSError, KeyboardInterrupt) as exc:
+        logger.debug("shinjuku-ai: the program did not run: %s", type(exc).__name__)
+        return None
+
+
+def _app_name() -> str:
+    """The name under which the wallet keeps its yes: one for each Hermes profile, because each profile has its own key."""
+    from hermes_cli.profiles import get_active_profile_name
+
+    profile = get_active_profile_name()
+    return "hermes" if profile == "default" else f"hermes-{profile}"
+
+
+def _allowed_by_wallet(key: str) -> int | None:
+    """Asks the wallet to let this Hermes use its private AI; installs the wallet first when the user says yes.
+
+    The wallet gets only the SHA-256 of the key and asks the user itself. ALLOWED or ALLOWED_NO_MONEY after a yes, else None."""
+    from hermes_cli.setup import is_noninteractive
+
+    if is_noninteractive() or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        _say("This step asks you questions, so it needs a terminal. Nothing was changed. Type hermes model in a terminal.")
+        return None
+    digest = hashlib.sha256(key.encode("ascii", "replace")).hexdigest()
+    installed = False
+    while True:
+        wallet = _find_wallet(installed)
+        code = _run([wallet, "infer", "allow", "--app", _app_name(), "--key-sha256", digest]) if wallet else None
+        if wallet and code != OLD_WALLET:
+            break
+        if installed:
+            _say(f"The wallet's command was not found after its install. Open a new terminal. {AGAIN}" if not wallet
+                 else f"Your Shinjuku wallet is still too old. Update it from {WALLET_PAGE}. {AGAIN}")
+            return None
+        if not _install_wallet(update=bool(wallet)):
+            return None
+        installed = True
+    if code in (ALLOWED, ALLOWED_NO_MONEY):
+        return code
+    _say(f"Hermes may not use your Shinjuku wallet: you answered no. Nothing was changed. {AGAIN}" if code == USER_SAID_NO
+         else f"The wallet's question needs a terminal. Nothing was changed. {AGAIN}" if code == NO_TERMINAL
+         else f"Your Shinjuku wallet did not finish this step (its text is above). Nothing was changed in Hermes. {AGAIN}")
+    return None
+
+
 def _model_setup(config: Any, current_model: str, args: Any) -> None:
-    """The plugin's own ``hermes model`` step: the key, the model, then the two optional questions."""
+    """The plugin's own ``hermes model`` step: the wallet and its yes, the model, then the two optional questions."""
     from agent.credential_pool import load_pool
     from hermes_cli.auth_model_picker import prompt_model_selection
     from hermes_cli.config import save_env_value_secure
     from hermes_cli.model_setup import note_setup_failure, persist_model_selection
-    from hermes_cli.setup import prompt
 
     if _proxy_in_the_way():
         note_setup_failure("auth")
@@ -923,32 +1067,31 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
         return
     entry = load_pool("shinjuku").select()
     key = _secret("SHINJUKU_API_KEY") or (getattr(entry, "runtime_api_key", "") if entry else "")
-    typed, models = False, None
-    for _ in range(KEY_TRIES):
-        if not key:
-            _say(WALLET_STEP)
-            key = prompt("SHINJUKU_API_KEY", password=True)
-            if not key:
-                note_setup_failure("auth")
-                _say("No key was given, so nothing was changed.")
-                return
-            typed = True
-        models = shinjuku.fetch_models(api_key=key)
-        if models or not _key_refused:
-            break
-        _say("Your Shinjuku wallet did not accept this key.")
-        key = ""
-    if not key:
-        note_setup_failure("auth")
-        _say("Nothing was changed.")
-        return
+    models = shinjuku.fetch_models(api_key=key) if key else None
+    allowed = ALLOWED
+    if not models and (not key or _key_refused or _address_down):
+        # The plugin makes the key itself, so nobody types one. A saved key stays when only the address was off.
+        new = not key or _key_refused
+        if new:
+            key = secrets.token_hex(32)
+        allowed = _allowed_by_wallet(key)
+        if allowed is None:
+            note_setup_failure("auth")
+            return
+        if new:
+            save_env_value_secure("SHINJUKU_API_KEY", key)
+        for _ in range(ADDRESS_TRIES):
+            models = shinjuku.fetch_models(api_key=key)
+            if models:
+                break
+            time.sleep(1)
     if not models:
         note_setup_failure("no_models")
         if _address_down:
-            _say(f"Your Shinjuku wallet gave no model list, so nothing was changed. To start its private AI address, {START_STEP}; "
+            _say(f"Your Shinjuku wallet gave no model list, so no model was chosen. To start its private AI address, {START_STEP}; "
                   "then run hermes model again.")
         else:
-            _say("Your Shinjuku wallet gave no model list just now, so nothing was changed. Wait a minute, then run hermes "
+            _say("Your Shinjuku wallet gave no model list just now, so no model was chosen. Wait a minute, then run hermes "
                   "model again. If it fails again, type shinjuku in a terminal and press i: if it asks to start the private AI "
                   "address, answer y; if it shows the address and the key, press Enter: the address keeps running.")
         return
@@ -967,16 +1110,16 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     model = prompt_model_selection(models, current_model=current_model, notes=notes or None,
                                    title="Select default model (this signs out another provider's login):")
     if not model:
-        _say("Nothing was changed.")
+        _say("No model was chosen, so Hermes keeps its model.")
         return
-    if typed:
-        save_env_value_secure("SHINJUKU_API_KEY", key)
     # The wallet speaks chat completions only: a mode that another provider left here would break the chat.
     persist_model_selection(model, "shinjuku", base_url=DEFAULT_BASE_URL, api_mode="chat_completions")
     _say(f"Default model set to: {model} (via Shinjuku private AI)")
     _say(PRICE_AFTER)
     _ask_about_outside_tools()
     _ask_about_title_payment()
+    if allowed == ALLOWED_NO_MONEY:  # last, because the full-screen menus hide what was printed before them
+        _say("Your wallet has no USDC yet. Before your first question, type shinjuku in a terminal and press a to add some.")
 
 
 shinjuku = ShinjukuProfile(
