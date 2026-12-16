@@ -27,7 +27,7 @@ from typing import Any
 
 from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEFAULT_BASE_URL, NAMES, OLD_WALLET, OUTSIDE_TOOLSETS, PROXY_WORDS,
                USER_SAID_NO, WALLET_PAGE, _app_name, _child_env, _fetch_installer, _find_wallet, _installer, _installer_command,
-               _installer_env, _proxy_in_the_way, _row, _secret, _set_paid_titles, _turn_off_toolsets, _usdc, shinjuku)
+               _installer_env, _key_is_refused, _proxy_in_the_way, _row, _secret, _set_paid_titles, _turn_off_toolsets, _usdc, shinjuku)
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +199,9 @@ class Setup:
             shown = {**self._shown, "steps": STEPS, "form": form}
         if shown["state"] in ("idle", "done"):
             model, private = _model_in_use()
-            shown.update(allowed=self._is_allowed(), model=model, private=private, installed=bool(_find_wallet()),
+            allowed = self._is_allowed()  # first: this read sets the answer of _key_is_refused
+            shown.update(allowed=allowed, held=bool(_secret("SHINJUKU_API_KEY")), refused=_key_is_refused(), model=model,
+                         private=private, installed=bool(_find_wallet()),
                          installable=_installer() is not None, mac=sys.platform == "darwin", page=WALLET_PAGE)
         return shown
 
@@ -322,7 +324,8 @@ class Setup:
                     self._add_money(wallet, empty=False)
                 else:
                     key, money = self._allow()
-                    self._choose_model(key)
+                    if only != "again" or not _model_in_use()[1]:
+                        self._choose_model(key)
                     if money == "empty":
                         self._add_money(wallet, empty=True)
             state = "done"

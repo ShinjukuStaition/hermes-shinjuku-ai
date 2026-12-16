@@ -23,7 +23,7 @@ def _setup():
 
 
 class Start(BaseModel):
-    only: Literal["", "money", "model"] = ""
+    only: Literal["", "money", "model", "again"] = ""
 
 
 class Answer(BaseModel):

@@ -14,6 +14,8 @@ For Linux and Windows, with Hermes Agent 0.23.6 or newer. Not for macOS: the Shi
 
 ### In the Hermes app
 
+Tested on Windows only until now. On Linux, use the terminal steps below.
+
 1. Open **Hermes Market** in the app's side menu, search for `shinjuku`, and install **shinjuku-ai**.
 2. The page **Shinjuku private AI** opens by itself. It also stays in the side menu. Press **Set up for me**. The wallet installs and starts.
 3. Answer the wallet's questions on the page: Tor (on is the default), optional spending limits, and your own wallet address (optional).
@@ -46,7 +48,7 @@ On Windows, use Windows PowerShell for these lines. The question of the wallet n
 
 **Who can give this yes.** The wallet takes the yes from the page or from its own question in a terminal. Every other program that runs as your user on this computer can give it the same yes. That includes a model in Hermes that uses Hermes's terminal tool: it can type `shinjuku infer allow ... --yes` itself. The question tells you what happens; it is not a lock against programs that you run. No tool, command or skill of this plugin gives the yes.
 
-**To take the yes back**, type `shinjuku infer allow --app hermes --remove` in a terminal. For another Hermes profile, the name is `hermes-<profile>`.
+**To take the yes back**, type `shinjuku infer allow --app hermes --remove` in a terminal. For another Hermes profile, the name is `hermes-<profile>`. Hermes then says that its API key was rejected. You need no new key: to use your wallet again, open **Shinjuku private AI** in the app and press **Allow Hermes again**, or run `hermes model`.
 
 ## Use
 

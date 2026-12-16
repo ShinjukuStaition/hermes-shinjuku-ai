@@ -608,7 +608,8 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
                 "max_output": _positive_int(row.get("max_output_tokens")),
                 "context": _positive_int(row.get("context_length")),
                 "name": row["name"].strip() if isinstance(row.get("name"), str) else "",
-                "price": _price_atomic(row.get("pricing")),                "zdr": row["zdr"].strip().lower() if isinstance(row.get("zdr"), str) else "",
+                "price": _price_atomic(row.get("pricing")),
+                "zdr": row["zdr"].strip().lower() if isinstance(row.get("zdr"), str) else "",
             }
     except Exception as exc:  # noqa: BLE001 - no list now: the kept one stays
         logger.debug("shinjuku-ai: the model list was not read: %s", type(exc).__name__)
@@ -623,6 +624,12 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
     with _lock:
         _rows, _read_at, _tried_at, _key_refused, _address_down = rows, time.monotonic(), time.monotonic(), False, False
     return list(rows)
+
+
+def _key_is_refused() -> bool:
+    """True when the wallet answered the last read of its list with "this key may not use it"."""
+    with _lock:
+        return _key_refused
 
 
 def _price_atomic(pricing: Any) -> int | None:

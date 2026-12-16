@@ -122,6 +122,25 @@ function Welcome({ data, send }) {
       ]
     })
   }
+  if (data.held && data.installed) {
+    return jsxs('div', {
+      className: box,
+      children: [
+        jsx('p', {
+          className: 'font-medium',
+          children: data.refused ? 'Hermes may not use your Shinjuku wallet now.' : "Your wallet's private AI gives no answer now."
+        }),
+        jsx('p', {
+          className: quiet,
+          children: (data.refused
+            ? 'A question to a private model gets no answer, and your wallet pays nothing. To use it again, press the button. This page then asks you first.'
+            : 'It can still be starting: wait a minute. If this stays, press the button to start it again. This page then asks you first.') +
+            (data.say ? `\n${data.say}` : '')
+        }),
+        row(button(data.refused ? 'Allow Hermes again' : 'Start it again', 'again'))
+      ]
+    })
+  }
   const can = !data.mac && (data.installed || data.installable)
   return jsxs('div', {
     className: box,
