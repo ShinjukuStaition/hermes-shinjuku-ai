@@ -1,3 +1,5 @@
-Next: type `hermes model` and choose **Shinjuku private AI**.
+In the Hermes app: open **Shinjuku private AI** in the side menu and press **Set up for me**.
 
-It installs the Shinjuku wallet if you say yes, and you need no key. Then add some USDC: it pays for each answer.
+In a terminal: type `hermes model` and choose **Shinjuku private AI**.
+
+Both install the Shinjuku wallet after your yes, and you need no key. Then add some USDC: it pays for each answer.

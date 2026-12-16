@@ -1159,7 +1159,7 @@ shinjuku = ShinjukuProfile(
     display_name="Shinjuku private AI",
     base_url=DEFAULT_BASE_URL,
     description="Shinjuku private AI: private models, paid in USDC by your own wallet on this computer",
-    signup_url="https://github.com/ShinjukuStaition/hermes-shinjuku-ai#get-your-key",
+    signup_url="https://github.com/ShinjukuStaition/hermes-shinjuku-ai#install",
     # In an unsafe state Hermes gets a name that is never set, so it finds no key to send.
     env_vars=("SHINJUKU_API_KEY_NOT_USED" if _unsafe(_configured_url()) else "SHINJUKU_API_KEY",),
     default_headers=dict(HEADERS),

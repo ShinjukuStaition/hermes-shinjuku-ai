@@ -7,5 +7,5 @@ license: MIT
 requires_hermes: ">=0.23.6"
 optional_env:
   - name: SHINJUKU_API_KEY
-    description: "Not needed here: hermes model makes this key and your Shinjuku wallet allows it"
+    description: "Leave this empty: the setup makes this key and your Shinjuku wallet allows it"
     secret: true

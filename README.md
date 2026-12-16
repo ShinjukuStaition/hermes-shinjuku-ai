@@ -2,139 +2,57 @@
 
 ![Shinjuku: private AI models in Hermes](docs/hermes-ai-card.png)
 
-Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this computer: no account and no card. A first question in a new chat on DeepSeek, with the free chat title (`hermes model` offers it, yes by default), cost 0.006 USDC paid from the balance on 5 December 2026 (a paid title added 0.0005 USDC), and 0.0027 USDC paid from the AI credit on 6 December 2026. Step 5 says how the model menu shows prices. For Linux and Windows, with Hermes Agent 0.23.6 or newer. Not for macOS: the Shinjuku wallet does not run there yet.
+Private AI models in Hermes, paid per question in USDC from your own Shinjuku wallet on this computer: no account and no card. USDC is a digital dollar: 1 USDC is worth about 1 US dollar. A first question to DeepSeek in a new chat cost 0.006 USDC paid from the balance on 5 December 2026, and 0.0027 USDC paid from the AI credit on 6 December 2026.
 
-This page describes plugin 1.0.6 with the Shinjuku wallet __VERSION__ (`shinjuku --version` shows yours). Version 1.0.6 is 1.0.5 with clearer words for a user who has no wallet yet: the key question and `hermes model` say where the wallet comes from, and the row in `hermes model` starts with "Shinjuku private AI". Version 1.0.5 is 1.0.4 with one repair (after an answer that you stopped, `/retry` no longer pays a second time), corrected words, one install path, and one line less in `/usage`; the runs below are runs of 1.0.4 and earlier versions, except the run of 16 December 2026. We ran every step of this page in Hermes Agent 1.0.0 and 1.0.1, with earlier versions of the wallet. In Hermes 1.0.2, with wallet 0.3.356, we ran these on 12 December 2026: the Hermes install, the wallet's setup, the key, the plugin install, `hermes model`, one answer from each of the five models, the payments list, a spending limit, a stop of the address during an answer, and its start again. In Hermes 1.0.3 (12 December 2026), we ran with wallet 0.3.356 the Hermes install, the wallet's setup, the key, the plugin install, `hermes model`, an answer from DeepSeek, `/usage`, the payments list, and a stop and a new start of the address with two Hermes windows open; with wallet 0.3.357 (13 December 2026, Linux), we ran the update of the wallet from 0.3.335, answers from DeepSeek, and a stop and a new start of the address. In Hermes 1.0.4, which Hermes's install gives on 14 December 2026, we ran with wallet 0.3.357 (Linux) the Hermes install, the wallet's setup, the key, the plugin install, `hermes model` with the prices, a question with an empty wallet (nothing was paid), `/usage`, and a stop of the address and its start again. On 16 December 2026 we ran plugin 1.0.5 in Hermes 1.0.4 with wallet 0.3.360, which the install line gives since that day (Linux): the Hermes install, the wallet's setup, adding 0.1 USDC, the key, the plugin install from a local copy of this repository, `hermes model` with the prices, a question that DeepSeek answered with two paid requests (0.003866 USDC together, from the AI credit), `/usage`, the payments list and a stop of the address. The same day we ran the repair in Hermes 1.0.4 (Linux, DeepSeek): a long question stopped with Ctrl+C was paid once (0.003634 USDC), `/retry` then showed its answer with no new payment, and a second `/retry` paid for a new answer (0.001921 USDC). With Hermes in the background, `/retry` after a closed window paid nothing more; after a restart of the background Hermes it paid again. The same day we ran plugin 1.0.6 in Hermes 1.0.4 with wallet 0.3.361, on Linux and on Windows 11 (Windows PowerShell): the Hermes install, the plugin install with no wallet yet, the wallet's setup, adding USDC, the key, `hermes model`, an answer from DeepSeek, a long question stopped with Ctrl+C and paid once, and a `/retry` that showed a paid answer with no new payment. On Windows we did not run `/usage`, the Command Prompt, or a restart of the computer. For the other steps this page gives what we saw in 1.0.1. The stable wallet is __VERSION__. The points marked "(wallet 0.3.355)" need wallet 0.3.355 or a newer one. An older wallet, such as 0.3.335, does not have them: with it, a stop of the address does not wait for the question under way, the address adds nothing to your AI credit when you start it, the credit grows by the larger of 0.02 USDC and 2 times the most the question can cost, and a model that is no longer offered or a reasoning level that a model does not take gets the wallet's refusal, not the words below.
+For Linux and Windows, with Hermes Agent 0.23.6 or newer. Not for macOS: the Shinjuku wallet does not run there yet.
 
-![hermes model shows the private models by name](docs/screenshots/2-model-list.png)
+**What this plugin does on your computer.** It registers the model provider `shinjuku`. At the install and when Hermes starts, it starts no program and changes no setting. After you press **Set up for me** on its page in the Hermes app, or say yes in `hermes model`, it installs the Shinjuku wallet, starts it, and, after your yes, lets Hermes pay from it. The wallet is a separate program by Shinjuku. It holds your money, and its code is not public.
 
 **What leaves your computer.** Hermes sends your prompts, tool definitions, tool results and `SHINJUKU_API_KEY` to the Shinjuku wallet on this computer (`127.0.0.1:11402`). Hermes holds the key and makes the requests; the plugin sets the address and refuses in the states it can see. It cannot stop every way that Hermes's own settings can send them elsewhere: see "Where the key and your words can go" below. The wallet sends each request, without that key, to Shinjuku's server, which asks the AI service Lyber. Before that, the wallet adds one short note to the request, which tells the model who serves the question, who reads it and who pays (wallet 0.3.355). Shinjuku's server and Lyber read each question while they answer it; this is not end-to-end encryption. With Tor on in the wallet (the default), Shinjuku's server does not see your IP address. With Tor off it sees it, and keeps no log of it. Other Hermes features leave this path. Web search and page reads go to Exa, Parallel, Firecrawl or Keenable with your words or the link, and they see your IP address. So do links you type in the desktop app, browser tools, and network commands in the terminal, each to its own service. **Each request is paid in USDC from your own wallet, with no question before it.** That includes tool steps, chat titles, sub-agents and scheduled jobs, which can run with nobody at the computer. The wallet can pay from an AI credit (beta): it first moves USDC from your balance into a credit that Shinjuku holds for you (see Costs below).
-
-Adds the model provider `shinjuku` to [Hermes Agent](https://github.com/NousResearch/hermes-agent). It registers the provider and adds its own step to `hermes model`. It starts no program, and it changes settings only in that step.
-
-Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and shows one line that says so. On 3 December 2026 the Hermes app from the Microsoft Store was still 0.23.5 on the Windows computer we tested, with no update offered, so this plugin does not install there. Hermes's own PowerShell line (below) gives a newer version.
-
-**Before you install it.** Hermes's provider setting is "auto" unless you changed it. With "auto", once the plugin has your key, Hermes can pick Shinjuku for its chats. Before your first chat, run `hermes model` and pick a private model (step 5 below).
 
 ## Install
 
 ### In the Hermes app
 
 1. Open **Hermes Market** in the app's side menu, search for `shinjuku`, and install **shinjuku-ai**.
-2. The page **Shinjuku private AI** opens by itself. It also stays in the side menu. Press **Set up for me**.
-3. Answer the questions on the page: they come from your wallet (Tor, optional spending limits, a backup).
+2. The page **Shinjuku private AI** opens by itself. It also stays in the side menu. Press **Set up for me**. The wallet installs and starts.
+3. Answer the wallet's questions on the page: Tor (on is the default), optional spending limits, and your own wallet address (optional).
 4. The page asks **"Allow Hermes to use your private AI?"**. Press **Yes, allow**.
-5. Choose a model, and send about 0.30 USDC on Solana to the address on the page. Then press **Start a chat**.
+5. Choose a model.
+6. Choose where to save a backup of the wallet. A USB stick is best.
+7. Send about 0.30 USDC to the address on the page. Choose the network Solana when you send: on another network the money does not arrive. The page goes on when the money is in your wallet.
+8. Press **Start a chat**.
 
 You type no key and need no terminal.
 
-**What the page does on your computer, and only after your click:**
-
-- It downloads the Shinjuku wallet's installer, of one fixed version, from shinjukustaition.com. It checks the file's SHA-256 against the one in this plugin, then runs it. The wallet is a separate program by Shinjuku, and its code is not public. The installer also brings the wallet's own Node.js. When the wallet is installed already, the page uses it. It updates a wallet that is too old only after you press **Update the wallet**.
-- It starts the wallet and shows you the wallet's own questions. Your recovery file and passphrase stay in the wallet's private files; the plugin does not read them.
-- It makes a random key for Hermes and saves it as `SHINJUKU_API_KEY` in Hermes's `.env` file. The wallet gets only the SHA-256 of that key.
-- After your **Yes, allow**, Hermes pays for each answer from your wallet with no question before it, and the wallet's private AI starts each time you sign in to the computer.
-- It saves the model you choose as Hermes's default, which signs out another provider that was active.
-
-Other programs that run as your user on this computer can give the wallet the same yes. The question tells you what happens; it does not lock out programs you run. No Hermes tool, command or skill of this plugin can start this page's steps.
-
-To take the yes back, type `shinjuku infer allow --app hermes --remove` in a terminal. Removing this plugin does not remove the wallet or your money.
-
 ### In a terminal
 
-The Hermes catalog page shows `hermes plugins install shinjuku-ai` first. Do steps 1 to 3 first: the plugin's install asks for the key that step 3 gives. If you typed that line first, press Enter at the key question, do steps 1 to 3, and then go on with step 5: it asks for the key again.
-
-On Windows, use Windows PowerShell for every line on this page: open the Start menu, type `powershell`, and press Enter.
-
-If Hermes is not installed yet, install it first. On Linux, use the Linux line on its own page, hermesagent.com. On Windows, paste Hermes's own line and press Enter:
-
-```powershell
-iex (irm https://hermes-agent.nousresearch.com/install.ps1)
+```bash
+hermes plugins install shinjuku-ai
+hermes model
 ```
 
-On our Windows computer this took about 25 minutes. Hermes shows its questions there as numbered lists: type the number, then press Enter.
+In `hermes model`, choose **Shinjuku private AI** (on Windows, type its number). When this computer has no Shinjuku wallet, or one that is too old, the step asks before it installs or updates it. Then the wallet asks its own questions in the same window: its setup, and "Allow Hermes to use your private AI?". Then you pick a model, and the step asks about outside tools and free chat titles. To add money, type `shinjuku` and press `a`. Then type `hermes`.
 
-Near the end of the install, Hermes starts its setup, which says "Press Ctrl+C at any time to exit". At its first question, press Ctrl+C. That question can be "Import your setup from ..." (on a computer with Claude Code or Codex CLI; it names the ones it found) or "How do you want to power Hermes?". On a computer where Hermes ran before, that list has no free choice and its highlighted row is "Sign in to Nous Portal": press Ctrl+C there too, because this plugin needs no sign-in. Hermes then says "Setup cancelled. Remaining sections were not changed." and asks "Run Hermes in the background at login? Routines and phone connections work without opening Hermes. [Y/n]": press Enter (yes); our runs used that answer. Hermes then says "Hermes Agent install complete". If you pressed Enter at "How do you want to power Hermes?" and a Nous Portal sign-in page opened in your browser, close the page and press Ctrl+C in the terminal: Hermes says "No model is set up yet". Hermes asks "Help improve Hermes?" here or the first time you type `hermes`: press Enter ("No thanks"). Step 5 below sets a private model.
+On Windows, use Windows PowerShell for these lines. The question of the wallet needs a terminal: without one, nothing changes.
 
-On a computer where Hermes did not run before, the first row of "How do you want to power Hermes?" is "Free, start now — no account, no API key" (we saw it in Hermes 1.0.0, 1.0.2, 1.0.3 and 1.0.4). Pressing Enter there picks it; we did that in Hermes 1.0.0 and 1.0.3, where Hermes said "Free tier ready: nous/welcome. No account or API key needed." and "Hermes is ready. Model: nous/welcome (free)". Then "Help improve Hermes?": press Enter ("No thanks"). Then comes the background question above: press Enter (yes). Step 5 below changes the model to a private one.
+### What the setup changes
 
-The path has four parts, and every payment in it is in USDC: install the wallet, start its private AI address, install this plugin, pick a model. This plugin has no question, setting or price for another coin.
+- **It downloads a program and runs it.** The file is the Shinjuku wallet's installer, of one fixed version, from shinjukustaition.com. The plugin checks its SHA-256 against `installer.json` in this plugin before it runs. The installer brings the wallet and its own Node.js. Linux: `~/.local/share/shinjuku`, with the command in `~/.local/bin`. Windows: `%LOCALAPPDATA%\Shinjuku`. This download comes before Tor is set up, so shinjukustaition.com sees your IP address, and so do the servers from which the installer gets its files. A wallet that is installed already is used as it is.
+- **It starts the wallet.** The wallet gets none of Hermes's keys. Your recovery file and passphrase stay in the wallet's private files, and the plugin does not read them.
+- **It makes a random key for Hermes** and saves it as `SHINJUKU_API_KEY` in Hermes's own `.env` file, only after your yes. The wallet gets only the SHA-256 of that key.
+- **After your yes, Hermes pays for each answer from your wallet with no question before it.** The wallet's private AI address starts then, and again each time you sign in to the computer.
+- **It changes Hermes's settings:** the default model, its provider, the wallet's address and the chat mode (Hermes then signs out another provider that was active); free chat titles, on unless you change it; and the outside tools, only when you choose to turn them off.
 
-1. Install the Shinjuku wallet once. Open [shinjukustaition.com/wallet](https://shinjukustaition.com/wallet#quick-start) in a browser. Under "Set up the wallet", copy the line for your system (on Windows, the PowerShell line), paste it in a terminal and press Enter. It needs no Node.js of your own, and it starts the wallet's setup. The line downloads before Tor is set up, so the download servers see your IP address.
+**Who can give this yes.** The wallet takes the yes from the page or from its own question in a terminal. Every other program that runs as your user on this computer can give it the same yes. That includes a model in Hermes that uses Hermes's terminal tool: it can type `shinjuku infer allow ... --yes` itself. The question tells you what happens; it is not a lock against programs that you run. No tool, command or skill of this plugin gives the yes.
 
-   Setup first asks whether to make a new wallet and whether to send every request through Tor: press Enter at both (a new wallet, Tor on). When setup shows "Add Shinjuku to your AI apps on this computer", press Esc: this plugin does not need that. When Hermes is installed already, the line above that list says "For private AI in Hermes (a private model answers you), run hermes plugins install shinjuku-ai after setup.": that is step 4 below; do steps 2 and 3 first. If a screen asks "Turn on private AI in Hermes?", press Enter for no: that is an older setup inside the wallet, separate from this plugin, and nothing on this page needs it.
-
-   If setup asks "Ask your first private AI question now?", type `n`, then press Enter: your questions go through Hermes. Setup then asks where to save a backup of the wallet ("Back up this Shinjuku wallet now"): type the number of a place, best a USB drive, or `s` to skip for now; at "Go on without a backup?" type `y`, then press Enter. On some desktops setup offers a folder window in place of the numbers: do what its line on the screen says. At "How much USDC do you want to add now?", press Enter: step 2 adds money. At "Open Shinjuku now?", type `n`, then press Enter. Then open a new terminal (on Windows, a new PowerShell window), which knows `shinjuku`. The wallet is a separate, closed-source program. It is not part of this plugin, and this plugin never installs, updates or starts it. Full guide: github.com/ShinjukuStaition/shinjuku-shield
-2. Type `shinjuku` in a terminal and press `a` (add funds). It asks "How much USDC do you want to add?" (from 0.01 USDC): type the amount, press Enter, and send that USDC on Solana to the address it shows.
-   How much: before each question in Hermes, your wallet checks that it can pay every step that the question can take. Hermes can
-   use tools, and each tool step is one more paid request, so this is two, three or four times the most one answer can
-   cost. On 6 December 2026 three times was about 0.02 USDC for
-   DeepSeek, 0.024 USDC for Qwen and 0.25 USDC for Kimi K31 Pro, the most expensive model. So add at least 0.03 USDC for
-   DeepSeek or Qwen, or at least 0.30 USDC to use every model. When the balance is too low, Hermes shows your wallet's
-   words: nothing was paid, and how to add money. Money that someone sends you through a Shinjuku pay-me link can
-   pay for answers only after you add money this way once.
-3. Get your key: see the next section.
-4. Install the plugin:
-
-   ```bash
-   hermes plugins install shinjuku-ai
-   ```
-
-   This line installs the version that Hermes's catalog lists, which can be older than the newest version here. `hermes plugins list` shows the installed version in its Version column. To install the newest version from this repository instead, type the line below; Hermes then warns "custom (unreviewed) source — not from the Hermes catalog". If the catalog version is installed already, Hermes refuses this line ("Plugin 'shinjuku-ai' already exists"): remove it first with `hermes plugins remove shinjuku-ai`. On 10 December 2026 the catalog gave version 1.0.2: its `hermes model` step shows prices from a table in the plugin (none for Ling 3.2 and Qwen4) and asks step 5's chat title question. The line below gives version 1.0.6, which this page describes: its menu shows your wallet's own price for every model, and its `/retry` rule is the one in "What it does".
-
-   ```bash
-   hermes plugins install https://github.com/ShinjukuStaition/hermes-shinjuku-ai
-   ```
-
-   Hermes asks for `SHINJUKU_API_KEY` and keeps it in its own `.env` file. When that file holds the key already (after `hermes plugins remove` and an install again), Hermes does not ask for it. Paste the key from step 3: Hermes shows it as stars. If Hermes asks "Enable 'shinjuku-ai' now? [y/N]" (Hermes 1.0.0), type `y`, then press Enter; Hermes then says "Plugin shinjuku-ai enabled." and "Restart the gateway for the plugin to take effect: hermes gateway restart". Hermes 1.0.1 and later do not ask: they print "Plugin installed. Provider plugins are active without an entry in plugins.enabled; `hermes plugins disable shinjuku-ai` turns it off.", and the plugin is on. Hermes loads a model provider plugin with any answer here: `y` adds it to `plugins.enabled`; Enter alone or `n` leaves it out of that list, and Hermes then says "Provider plugins are active without an entry in plugins.enabled". `hermes plugins disable shinjuku-ai` turns it off. If you press Ctrl+C at the key question, Hermes skips the key and asks the next question; `hermes model` (step 5) then asks for the key.
-5. Pick a private model:
-
-   ```bash
-   hermes model
-   ```
-
-   On a new Hermes, `hermes model` can start with Hermes's own line "Current model: ..." with a model of another provider and, once the plugin has your key, "Active provider: Shinjuku private AI". That is Hermes's setting before you pick; the menu below sets the private model, and Hermes then says "Default model set to: <the model> (via Shinjuku private AI)".
-
-   Pick "Shinjuku private AI: private models, paid in USDC by your own wallet on this computer" (it can be far down in the list; on Windows, type its number), then a model. Its title says that
-   this step signs out the login of another provider that was active. The list shows each model's name, your wallet's
-   own price for a short question ("a short question up to ... USDC") and the model's ZDR state: Lyber's word on zero
-   data retention for that model ("ZDR unknown" means that Lyber states none). A question in Hermes is longer than a
-   short question, because Hermes sends its list of tools and its instructions with each question: paid on its own, it
-   costs more, and your wallet checks the price before each question. Paid from your AI credit (beta), an answer costs
-   only what it used. After the pick, the plugin says this too.
-
-   See what you paid: type /usage in Hermes. It shows what the Shinjuku wallet paid for your answers since the Hermes
-   program that answers started, and the AI credit left after your last answer. When Hermes runs in the background
-   (Hermes's install asks about it), that program is the background Hermes: /usage in a new terminal window can also
-   count the answers of a window that you closed (we saw this in Hermes 1.0.4 on 15 December 2026, where /usage said
-   "Paid since Hermes started" for the answers of two windows). All amounts are USDC. Where Hermes prints a cost with a "$"
-   sign (the "Last turn" line, /insights), that number is USDC too, rounded by Hermes; /insights may call it
-   "Estimated", but it is the amount the wallet paid. Each running Hermes counts its own answers: if you use Hermes
-   through a messaging app, /usage there shows that Hermes's answers, not your terminal's, and its reply goes through
-   the messaging app like any other reply. /usage does not count an answer that you stopped before it
-   had come whole to this computer, also when /retry shows it later. For every payment and its cost, type `shinjuku payments` in a terminal.
-
-   Prices change, and so does the list of models (a model with no price yet shows only its name): the model menu of `hermes model` (and `/model` in a chat) shows the
-   list that your wallet gives at that time. Each tool step is one more paid request, and a longer chat costs more. `shinjuku payments` shows what
-   you paid.
-
-   Then the plugin asks two questions. "Turn off Hermes's web search and other outside tools in this profile?": press
-   Enter for no. "Use a free chat title made from your first words, instead of a paid one?": press Enter for yes.
-   Then Hermes asks "Select reasoning effort": press Enter. This sets how much the model thinks before it answers: more
-   thinking can give a better answer, but it takes longer. The price of an answer paid from your balance stays the
-   same. Each model takes only some levels, and the plugin sends the nearest one it takes (with Hermes's "medium": low
-   for DeepSeek and Kimi, high for Ergo and Ling). When an app sends a level that the model does not take, the wallet
-   leaves the level out, and the model thinks at its own default level (wallet 0.3.355).
-
-## Get your key
-
-Type `shinjuku` in a terminal and press `i`. When it says "No private AI address runs now" and asks "Start it now?", type `y`, then press Enter: the wallet starts the address on this computer. Newer wallets then ask "Start your private AI address each time you log in (beta)?": Enter is yes, and the address then starts by itself each time you log in; `n` is no. The wallet then shows three lines to paste into an AI app: `base_url`, `api key` and `model`. This plugin needs only the key: copy the text after `api key`. Step 4 asks for it; the plugin sets the address, and step 5 sets the model. At "[Enter] back to the home screen   [s] stop it   [k] make a new key", press Enter: the address keeps running, and you are back on the home screen. Press `q` to close Shinjuku. The address keeps running. The key is only for programs on this computer.
+**To take the yes back**, type `shinjuku infer allow --app hermes --remove` in a terminal. For another Hermes profile, the name is `hermes-<profile>`.
 
 ## Use
 
 With a proxy variable set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`), the plugin refuses, and Hermes can show only 'Something went wrong'. Set `NO_PROXY=127.0.0.1`, then start Hermes again.
 
-After step 5, type `hermes` in a terminal and ask your question. On Windows the first start can show an empty window for a minute or two: wait. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku payments` in a terminal: it lists each payment and what it cost (the `shinjuku` home screen shows the three newest). With Hermes's default settings, each new chat also makes a paid request for the chat's title, and Hermes can try again on the next two messages if no good title comes back. `hermes model` asks whether to use a free title from your first words instead (yes by default). If another chat already has that title, Hermes names the chat from a later message. A yes writes `model_upgrade_enabled: false` under `auxiliary:` → `title_generation:` in Hermes's `config.yaml`; Hermes then names each chat with no model call and no payment. To pay for titles again, run `hermes model` again and answer no to "Keep the free chat titles made from your first words?". The free title is also faster: Hermes sends a paid title request at the same time as your first question of a chat, and in our tests the answer then came several seconds later. `/retry` usually gives you a new answer, and that new answer is paid (see "What it does" for when it does not).
+In the app, press **Start a chat**. In a terminal, type `hermes` and ask your question. On Windows the first start can show an empty window for a minute or two: wait. Each answer is paid from your wallet. Hermes does not show what an answer cost. To see it, type `shinjuku payments` in a terminal: it lists each payment and what it cost (the `shinjuku` home screen shows the three newest). With Hermes's default settings, each new chat also makes a paid request for the chat's title, and Hermes can try again on the next two messages if no good title comes back. The page in the app and `hermes model` offer a free title from your first words instead (on by default). If another chat already has that title, Hermes names the chat from a later message. A yes writes `model_upgrade_enabled: false` under `auxiliary:` → `title_generation:` in Hermes's `config.yaml`; Hermes then names each chat with no model call and no payment. To pay for titles again, run `hermes model` again and answer no to "Keep the free chat titles made from your first words?". The free title is also faster: Hermes sends a paid title request at the same time as your first question of a chat, and in our tests the answer then came several seconds later. `/retry` usually gives you a new answer, and that new answer is paid (see "What it does" for when it does not).
 
 ```bash
 hermes
@@ -154,9 +72,9 @@ model:
   default: deepseek-v4-1-flash-private
 ```
 
-The model names change over time, so the one above can go away. In a chat, `/model` shows the ones that are ready now: pick one there. When the model your Hermes settings name is no longer offered, the wallet pays nothing and says "<model> is no longer offered. The private models now: ...", with the step to pick one; run `hermes model` to pick another (wallet 0.3.355). Hermes's own `/model` refuses a name that is not in the wallet's list before it asks the wallet. In `hermes model`, the plugin's own step asks for the key when none is saved or the wallet refuses the saved one, and saves it after the wallet accepts it. It saves the model, the provider, the wallet's address and the chat mode, and Hermes signs out the login of another provider that was active. Then it asks up to two questions. First: "Turn off Hermes's web search and other outside tools in this profile?" The answer is no unless you choose yes. Only a yes writes `agent.disabled_toolsets` in `config.yaml`, once, and the step says what it wrote. The terminal and the Python tool stay on. Second, only when Hermes would ask this model for chat titles (its default): while titles are paid, "Use a free chat title made from your first words, instead of a paid one?"; while they are free, "Keep the free chat titles made from your first words?". The answer is yes unless you choose no. Only an answer that changes the setting writes `auxiliary.title_generation.model_upgrade_enabled` (`false` for free titles, `true` for paid ones), and the step says what it changed.
+The model names change over time, so the one above can go away. In a chat, `/model` shows the ones that are ready now: pick one there. When the model your Hermes settings name is no longer offered, the wallet pays nothing and says "<model> is no longer offered. The private models now: ...", with the step to pick one; run `hermes model` to pick another (wallet 0.3.355). Hermes's own `/model` refuses a name that is not in the wallet's list before it asks the wallet. In `hermes model`, the plugin's own step asks the wallet again when no key is saved or the wallet refuses the saved one; you type no key. It saves the model, the provider, the wallet's address and the chat mode, and Hermes signs out the login of another provider that was active. Then it asks up to two questions. First: "Turn off Hermes's web search and other outside tools in this profile?" The answer is no unless you choose yes. Only a yes writes `agent.disabled_toolsets` in `config.yaml`, once, and the step says what it wrote. The terminal and the Python tool stay on. Second, only when Hermes would ask this model for chat titles (its default): while titles are paid, "Use a free chat title made from your first words, instead of a paid one?"; while they are free, "Keep the free chat titles made from your first words?". The answer is yes unless you choose no. Only an answer that changes the setting writes `auxiliary.title_generation.model_upgrade_enabled` (`false` for free titles, `true` for paid ones), and the step says what it changed.
 
-After you restart the computer, check that the address runs: type `shinjuku` in a terminal and press `i`. If it asks "Start it now?", type `y`, then press Enter. If it shows the address and the key, press Enter to go back: the address keeps running. The key stays the same. While the address is off, Hermes shows a few lines that tell you this, in each chat where you ask (again at most every two minutes in that chat), tries again by itself, and pays nothing. When you stop the address (`shinjuku infer stop`, or `s` on that screen and then `y`) while Hermes works on a question, the wallet lets that question finish, also its tool steps, and then stops: at most about 5 minutes, and 60 seconds after the last step when Hermes sends no next step, or sooner when you already sent a new message in that chat. A payment into your AI credit that is under way also finishes first, which usually takes about 10 seconds (wallet 0.3.355). A question from another chat in the meantime is not taken: Hermes shows "Your private AI address is stopping, so it did not take this question. Nothing was sent or paid. Start the address again, then ask again." With an older wallet, the stop does not wait for the question's later steps: Hermes's next step of that question finds the address off, and you see the lines above. Ctrl+C stops these tries; Esc does not.
+The wallet's private AI address starts each time you sign in to the computer. To check that it runs, type `shinjuku` in a terminal and press `i`. If it asks "Start it now?", type `y`, then press Enter. If it shows the address and the key, press Enter to go back: the address keeps running. The key stays the same. While the address is off, Hermes shows a few lines that tell you this, in each chat where you ask (again at most every two minutes in that chat), tries again by itself, and pays nothing. When you stop the address (`shinjuku infer stop`, or `s` on that screen and then `y`) while Hermes works on a question, the wallet lets that question finish, also its tool steps, and then stops: at most about 5 minutes, and 60 seconds after the last step when Hermes sends no next step, or sooner when you already sent a new message in that chat. A payment into your AI credit that is under way also finishes first, which usually takes about 10 seconds (wallet 0.3.355). A question from another chat in the meantime is not taken: Hermes shows "Your private AI address is stopping, so it did not take this question. Nothing was sent or paid. Start the address again, then ask again." With an older wallet, the stop does not wait for the question's later steps: Hermes's next step of that question finds the address off, and you see the lines above. Ctrl+C stops these tries; Esc does not.
 
 ## What it does
 
@@ -207,8 +125,8 @@ What a leaked key can do: the wallet's address accepts requests only from this c
 - Each chat and model-list request carries the header `X-Shinjuku-Models: shinjuku-ai`. It is a model filter: the wallet then lists its private models only and refuses any other model before payment.
 - No transaction on the blockchain names your wallet as the payer. Shinjuku's server pays Lyber.
 - Hermes's helper tasks (titles, summaries) use this model too when their provider is `auto`, the default. A helper or fallback provider that you set yourself gets its own data.
-- A yes to the question in `hermes model` turns off the tool groups that it names, and no others. Other tools can still send data outside: the terminal, the Python tool (`execute_code`), sub-agents that use them, MCP servers and other plugins that you add, and scheduled jobs. You can turn off tools in `hermes tools`.
-- The plugin collects no telemetry. Outside its `hermes model` step it writes no files. It reads Hermes's config, read-only, for the checks above and for `model.max_tokens`.
+- The choice to turn off outside tools turns off the tool groups that it names, and no others. Other tools can still send data outside: the terminal, the Python tool (`execute_code`), sub-agents that use them, MCP servers and other plugins that you add, and scheduled jobs. You can turn off tools in `hermes tools`.
+- The plugin collects no telemetry. Outside its page in the app and its `hermes model` step it writes no files. It reads Hermes's config, read-only, for the checks above and for `model.max_tokens`.
 
 ## Uninstall
 
@@ -216,4 +134,4 @@ What a leaked key can do: the wallet's address accepts requests only from this c
 hermes plugins remove shinjuku-ai
 ```
 
-This leaves the wallet, your USDC and the key in Hermes's `.env` file. What `hermes model` wrote in `config.yaml` stays too: pick another model with `hermes model`, take the tools you want back out of `agent.disabled_toolsets`, and set `auxiliary.title_generation.model_upgrade_enabled` back to `true` for model titles (before you remove the plugin, `hermes model` does this when you answer no to "Keep the free chat titles made from your first words?"). To stop the wallet's address, type `shinjuku`, press `i`, type `s`, press Enter, and answer `y` to "Stop your private AI address?".
+This leaves the wallet, your USDC, the wallet's yes for Hermes and the key in Hermes's `.env` file. To end the yes, type `shinjuku infer allow --app hermes --remove`. To remove the wallet's program, type `shinjuku uninstall`: it asks first, and it keeps your wallet folder with your keys and your money. What the setup wrote in `config.yaml` stays too: pick another model with `hermes model`, take the tools you want back out of `agent.disabled_toolsets`, and set `auxiliary.title_generation.model_upgrade_enabled` back to `true` for model titles (before you remove the plugin, `hermes model` does this when you answer no to "Keep the free chat titles made from your first words?"). To stop the wallet's address, type `shinjuku`, press `i`, type `s`, press Enter, and answer `y` to "Stop your private AI address?".
