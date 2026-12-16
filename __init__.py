@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import textwrap
 import threading
 import time
@@ -51,6 +52,16 @@ LOOKUP_TIMEOUT_S = 2.0
 KEEP_S = 1800
 
 START_STEP = "type shinjuku in a terminal and press i; if it asks to start the private AI address, answer y"
+# The key is made by the wallet. A new user of 2026-12-16 had no wallet: the words named only the shinjuku command, which that
+# user did not have ("command not found"), so the first line says where the wallet comes from.
+WALLET_STEP = (
+    "You need the Shinjuku wallet on this computer first. No wallet yet? Press Enter here and follow these steps:\n"
+    "  1. Install it. "
+    + ("In Windows PowerShell, type: irm https://shinjukustaition.com/install.ps1 | iex\n" if sys.platform == "win32"
+       else "In a terminal, type: curl -fsSL https://shinjukustaition.com/install.sh | sh\n")
+    + "     Its page: https://shinjukustaition.com/wallet\n"
+    "  2. In a new terminal, type shinjuku. Press a to add some USDC, then i to start your private AI and see its key.\n"
+    "  3. Run hermes model again, choose Shinjuku private AI and paste the key.")
 
 NAMES = ("shinjuku", "shinjuku-ai")
 PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy")
@@ -740,7 +751,8 @@ class ShinjukuProfile(ProviderProfile):
         return _usage_snapshot()
 
     def missing_credentials_hint(self) -> str | None:
-        return f"To get the key of your wallet's private AI address, {START_STEP}; then run hermes auth add shinjuku."
+        return (f"The key comes from the Shinjuku wallet on this computer (no wallet yet: https://shinjukustaition.com/wallet). To get it, "
+                f"{START_STEP}; then run hermes auth add shinjuku.")
 
     def request_rejection_hint(self, *, status_code: int | None, base_url: str) -> tuple[str, ...]:
         # Hermes asks every provider about every endpoint: answer only for the wallet's own address, and only when
@@ -915,7 +927,7 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     typed, models = False, None
     for _ in range(KEY_TRIES):
         if not key:
-            _say(f"To see the key of your wallet's private AI address, {START_STEP}.")
+            _say(f"{WALLET_STEP}\nWith the wallet: to see the key of its private AI address, {START_STEP}.")
             key = prompt("SHINJUKU_API_KEY", password=True)
             if not key:
                 note_setup_failure("auth")
@@ -973,7 +985,7 @@ shinjuku = ShinjukuProfile(
     aliases=NAMES[1:],
     display_name="Shinjuku private AI",
     base_url=DEFAULT_BASE_URL,
-    description="Private models, paid in USDC by your own Shinjuku wallet on this computer",
+    description="Shinjuku private AI: private models, paid in USDC by your own wallet on this computer",
     signup_url="https://github.com/ShinjukuStaition/hermes-shinjuku-ai#get-your-key",
     # In an unsafe state Hermes gets a name that is never set, so it finds no key to send.
     env_vars=("SHINJUKU_API_KEY_NOT_USED" if _unsafe(_configured_url()) else "SHINJUKU_API_KEY",),
