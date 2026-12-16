@@ -113,7 +113,7 @@ function Welcome({ data, send }) {
     return jsxs('div', {
       className: box,
       children: [
-        jsx('p', { className: 'font-medium', children: 'Your chats in Hermes are not private now.' }),
+        jsx('p', { className: 'font-medium', children: 'Hermes does not use Shinjuku private AI now.' }),
         jsx('p', {
           className: quiet,
           children: `${data.model ? `Hermes uses the model ${data.model}` : 'Hermes uses no Shinjuku model'}. Chats with it do not go through your Shinjuku wallet.`
@@ -129,7 +129,7 @@ function Welcome({ data, send }) {
       jsx('p', { className: 'font-medium', children: 'Private AI models in Hermes, paid from your own wallet. No account and no card.' }),
       !data.mac && jsx('p', {
         className: quiet,
-        children: 'You pay in USDC, a digital dollar: 1 USDC is worth about 1 US dollar. Our questions to DeepSeek cost less than ' +
+        children: 'You pay in USDC, a digital dollar: 1 USDC is worth about 1 US dollar. Our first questions to DeepSeek in a new chat cost less than ' +
           '0.01 USDC each in December 2026. You add money at the last step.'
       }),
       jsx('p', {

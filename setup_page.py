@@ -306,6 +306,7 @@ class Setup:
 
     def _run(self, only: str) -> None:
         wallet: Wallet | None = None
+        money = ""
         try:
             if _proxy_in_the_way():
                 raise Stop(PROXY_WORDS)
@@ -322,10 +323,11 @@ class Setup:
                 else:
                     key, money = self._allow()
                     self._choose_model(key)
-                    if money != "ready":
+                    if money == "empty":
                         self._add_money(wallet, empty=True)
             state = "done"
-            say = ("" if only == "model" or (only == "money" and self._later.is_set())
+            say = ("Your wallet does not know its balance yet. If it is empty, press Add money." if money == "unknown"
+                   else "" if only == "model" or (only == "money" and self._later.is_set())
                    else "Press Add money before your first question: it pays for the answer." if self._later.is_set()
                    else "Your USDC is in your wallet.")
         except Stop as stop:
@@ -418,7 +420,8 @@ class Setup:
             from hermes_cli.config import save_env_value_secure
 
             save_env_value_secure("SHINJUKU_API_KEY", key)
-        return key, "empty" if code == ALLOWED_NO_MONEY else "ready"
+        # Exit 0 also comes when the wallet does not know its balance; its "money" field tells the two apart.
+        return key, "empty" if code == ALLOWED_NO_MONEY else "ready" if answer.get("money") == "ready" else "unknown"
 
     def _allow_call(self, key: str) -> tuple[int | None, dict]:
         """``infer allow`` with the person's yes from the page: its exit code and its one JSON line."""
