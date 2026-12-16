@@ -434,11 +434,11 @@ def _usage_snapshot() -> Any:
                                 fetched_at=datetime.now(timezone.utc), title="Your private AI payments", details=tuple(lines))
 
 
-class _TurnKeyTransport(httpx.BaseTransport):
-    """httpx's own transport, with the rule above for chat requests to the wallet's address."""
-
-    def __init__(self) -> None:
-        self._inner = httpx.HTTPTransport()
+class _TurnKeyTransport(httpx.HTTPTransport):
+    """httpx's own transport, with the rule above for chat requests to the wallet's address. It must be that transport, not
+    a wrapper around one: on a stop Hermes cuts the request's connection, which it finds in the transport's own pool
+    (agent/agent_runtime_helpers.py _iter_pool_sockets). With a wrapper it found none, read the stopped answer to its end
+    out of sight, and the answer counted as whole: the next /retry paid again for an answer that nobody saw."""
 
     def handle_request(self, request: Any) -> Any:
         marked = request.headers.pop(NEW_TURN_HEADER, None) is not None
@@ -447,7 +447,7 @@ class _TurnKeyTransport(httpx.BaseTransport):
         path = url.raw_path.decode("ascii", "replace")
         if not (request.method == "POST" and path.endswith(CHAT_PATH)
                 and _wallet_url(str(url)[: -len(CHAT_PATH)]) is not None):
-            return self._inner.handle_request(request)
+            return super().handle_request(request)
         # Only this plugin sets the key: an outside key would decide the wallet's answer by itself. The answer comes
         # uncompressed, so _WholeWatch reads what Hermes reads.
         request.headers.pop(KEY_HEADER, None)
@@ -458,7 +458,7 @@ class _TurnKeyTransport(httpx.BaseTransport):
             request.headers[KEY_HEADER] = key
         watch = key is not None and chat is not None and digest is not None
         try:
-            response = self._inner.handle_request(request)
+            response = super().handle_request(request)
         except BaseException:
             if watch:
                 _answer_ended(chat, digest, key, False)
@@ -483,9 +483,6 @@ class _TurnKeyTransport(httpx.BaseTransport):
         _answer_ended(chat, digest, key, not_kept)
         response.stream = httpx.ByteStream(data)
         return response
-
-    def close(self) -> None:
-        self._inner.close()
 
 
 def _client(**client_kwargs: Any) -> Any:
