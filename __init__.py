@@ -622,7 +622,9 @@ def _read_models(base_url: str, api_key: str | None, timeout: float) -> list[str
         return None
     with _lock:
         _rows, _read_at, _tried_at, _key_refused, _address_down = rows, time.monotonic(), time.monotonic(), False, False
-    return list(rows)
+    # DeepSeek first: the first model is the one the setup suggests, and the setup names the cost of DeepSeek. The rest keeps the
+    # wallet's order.
+    return sorted(rows, key=lambda model: not model.startswith("deepseek-"))
 
 
 def _key_is_refused() -> bool:

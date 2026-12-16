@@ -407,10 +407,13 @@ class Setup:
                 continue
             if answer.get("stage") == "done":
                 break
-            if answer.get("stage") != "confirming":
+            asks = answer.get("stage") == "confirming"
+            if not asks:
                 self._drop_closed_question()
             progress = answer.get("progress")
-            self._show(say=str(answer.get("say") or "Setting up your wallet…"), detail=progress if isinstance(progress, str) else "")
+            # While the wallet asks, the page shows the question and not these words: they are for the time after the answer.
+            self._show(say=str(not asks and answer.get("say") or "Setting up your wallet. This can take a few minutes."),
+                       detail=progress if isinstance(progress, str) else "")
             time.sleep(2)
             answer = wallet.call("wallet_status")
         if not answer.get("ok"):
