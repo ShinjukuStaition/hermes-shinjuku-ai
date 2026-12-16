@@ -239,7 +239,9 @@ class Setup:
                     self._choose_model(key)
                     if money != "ready":
                         self._add_money(wallet)
-            self._show(state="done", say="Shinjuku private AI is ready in Hermes.", detail="", money=None)
+            say = ("Hermes can use your private AI. Add USDC before your first question: press Add money on this page." if self._later.is_set()
+                   else "Your USDC is in your wallet." if only == "money" else "Shinjuku private AI is ready in Hermes.")
+            self._show(state="done", say=say, detail="", money=None)
         except Stop as stop:
             self._show(state="stopped", say=str(stop), detail="", money=None)
         except Exception as exc:  # the page must never wait for a script that ended
