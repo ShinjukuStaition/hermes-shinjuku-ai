@@ -142,6 +142,7 @@ class Setup:
         self._form: dict | None = None
         self._answered: Any = None
         self._later = threading.Event()
+        self._command = ""  # one wallet for the whole script: the one found or installed at its start
         self._ready = (0.0, False)
         self._shown: dict = {"state": "idle", "step": INSTALL, "say": "", "detail": "", "money": None}
 
@@ -226,9 +227,9 @@ class Setup:
             if only == "model":
                 self._choose_model(_secret("SHINJUKU_API_KEY"))
             else:
-                command = _find_wallet() or self._install(update=False)
+                self._command = _find_wallet() or self._install(update=False)
                 self._show(step=SETUP if only != "money" else MONEY, say="Opening your Shinjuku wallet…")
-                wallet = Wallet(command, self._put_form, self._withdraw_form)
+                wallet = Wallet(self._command, self._put_form, self._withdraw_form)
                 if "shinjuku_setup" in wallet.tools():
                     self._set_up(wallet)
                 if only == "money":
@@ -304,7 +305,7 @@ class Setup:
                 if self._ask("Your Shinjuku wallet is too old for this. Update it now?\nYour keys and your money stay as they are.",
                              yes="Update the wallet", no="Not now") is None:
                     raise Stop("Nothing was changed.")
-                self._install(update=True)
+                self._command = self._install(update=True)
                 updated = True
                 continue
             if code not in (ALLOWED, ALLOWED_NO_MONEY) and answer.get("error") == "allow_list_changed":
@@ -324,10 +325,7 @@ class Setup:
 
     def _allow_call(self, key: str) -> tuple[int | None, dict]:
         """``infer allow`` with the person's yes from the page: its exit code and its one JSON line."""
-        command = _find_wallet(just_installed=True)
-        if not command:
-            return None, {}
-        line = [command, "infer", "allow", "--app", _app_name(), "--key-sha256", hashlib.sha256(key.encode("ascii", "replace")).hexdigest()]
+        line = [self._command, "infer", "allow", "--app", _app_name(), "--key-sha256", hashlib.sha256(key.encode("ascii", "replace")).hexdigest()]
         try:
             ended = subprocess.run([*line, "--yes", "--json"], env=_child_env(), check=False, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ALLOW_SECONDS, creationflags=NO_WINDOW)
