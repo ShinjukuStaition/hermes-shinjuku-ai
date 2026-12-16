@@ -34,7 +34,7 @@ hermes plugins install shinjuku-ai
 hermes model
 ```
 
-In `hermes model`, choose **Shinjuku private AI** (on Windows, type its number). When this computer has no Shinjuku wallet, or one that is too old, the step asks before it installs or updates it. Then the wallet asks its own questions in the same window: its setup, and "Allow Hermes to use your private AI?". Then you pick a model, and the step asks about outside tools and free chat titles. To add money, type `shinjuku` and press `a`. Then type `hermes`.
+In `hermes model`, choose **Shinjuku private AI** (on Windows, type its number). When this computer has no Shinjuku wallet, or one that is too old, the step asks before it installs or updates it. Then the wallet asks its own questions in the same window: its setup, and "Allow Hermes to use your private AI?". Then you pick a model, and the step asks about outside tools and free chat titles. Last, Hermes asks for the reasoning effort: press Enter to keep it. The wallet's setup offers to add money. To add it later, type `shinjuku` and press `a`. Then type `hermes`.
 
 On Windows, use Windows PowerShell for these lines. The question of the wallet needs a terminal: without one, nothing changes.
 
