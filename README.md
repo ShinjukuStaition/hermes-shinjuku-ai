@@ -18,6 +18,30 @@ Requires Hermes Agent 0.23.6 or newer. An older Hermes does not install it, and 
 
 ## Install
 
+### In the Hermes app
+
+1. Open **Hermes Market** in the app's side menu, search for `shinjuku`, and install **shinjuku-ai**.
+2. The page **Shinjuku private AI** opens by itself. It also stays in the side menu. Press **Set up for me**.
+3. Answer the questions on the page: they come from your wallet (Tor, optional spending limits, a backup).
+4. The page asks **"Allow Hermes to use your private AI?"**. Press **Yes, allow**.
+5. Choose a model, and send about 0.30 USDC on Solana to the address on the page. Then press **Start a chat**.
+
+You type no key and need no terminal.
+
+**What the page does on your computer, and only after your click:**
+
+- It downloads the Shinjuku wallet's installer, of one fixed version, from shinjukustaition.com. It checks the file's SHA-256 against the one in this plugin, then runs it. The wallet is a separate program by Shinjuku, and its code is not public. The installer also brings the wallet's own Node.js. When the wallet is installed already, the page uses it. It updates a wallet that is too old only after you press **Update the wallet**.
+- It starts the wallet and shows you the wallet's own questions. Your recovery file and passphrase stay in the wallet's private files; the plugin does not read them.
+- It makes a random key for Hermes and saves it as `SHINJUKU_API_KEY` in Hermes's `.env` file. The wallet gets only the SHA-256 of that key.
+- After your **Yes, allow**, Hermes pays for each answer from your wallet with no question before it, and the wallet's private AI starts each time you sign in to the computer.
+- It saves the model you choose as Hermes's default, which signs out another provider that was active.
+
+Other programs that run as your user on this computer can give the wallet the same yes. The question tells you what happens; it does not lock out programs you run. No Hermes tool, command or skill of this plugin can start this page's steps.
+
+To take the yes back, type `shinjuku infer allow --app hermes --remove` in a terminal. Removing this plugin does not remove the wallet or your money.
+
+### In a terminal
+
 The Hermes catalog page shows `hermes plugins install shinjuku-ai` first. Do steps 1 to 3 first: the plugin's install asks for the key that step 3 gives. If you typed that line first, press Enter at the key question, do steps 1 to 3, and then go on with step 5: it asks for the key again.
 
 On Windows, use Windows PowerShell for every line on this page: open the Start menu, type `powershell`, and press Enter.
