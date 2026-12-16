@@ -301,7 +301,7 @@ class _WholeWatch(httpx.SyncByteStream):
 
 # What each answer of the wallet paid, for Hermes's own cost lines (ShinjukuProfile.get_usage_cost: /usage "Last turn:
 # Cost", /insights, the Desktop session total) and the /usage block (ShinjukuProfile.fetch_account_usage). Only what the
-# wallet's own answers say: each whole answer's `shinjuku` block (paid_atomic, replayed, coin, ai_credit) and its `usage`.
+# wallet's own answers say: each whole answer's `shinjuku` block (paid_atomic, replayed, ai_credit) and its `usage`.
 # No request is made for it, no field is sent, and nothing leaves this process: Hermes keeps the cost in its own state.db
 # on this computer (Hermes v0.23.6: no analytics library; its monitoring emits no usage, agent/monitoring/events.py:1-6;
 # its OpenTelemetry export has no default destination, agent/monitoring/otlp_exporter.py:1-8; its local API server
@@ -364,9 +364,8 @@ def _remember_cost(raw: bytes, sse: bool) -> None:
         if not isinstance(block, dict) or block.get("refused") is True:
             return
         paid = _atomic(block.get("paid_atomic"))
-        in_usdc = not block.get("coin")
         new = paid is not None and block.get("replayed") is not True
-        amount = paid if new and in_usdc else None
+        amount = paid if new else None
         credit = block.get("ai_credit") if isinstance(block.get("ai_credit"), dict) else None
         now = time.monotonic()
         with _cost_lock:
@@ -401,7 +400,7 @@ def _cost_trim(now: float) -> None:
 
 def _paid_cost(usage: Any) -> Any | None:
     """Hermes's CostResult (status "actual") for the answer whose usage this is, or None: no amount kept under its two
-    token counts, two different amounts under them, an amount that is not a new USDC payment, or a usage that is not one
+    token counts, two different amounts under them, an answer with no new payment, or a usage that is not one
     answer's own."""
     raw = getattr(usage, "raw_usage", None)
     if not isinstance(raw, dict) or getattr(usage, "request_count", 1) != 1:

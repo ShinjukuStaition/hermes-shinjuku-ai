@@ -1,11 +1,11 @@
 {
-  "version": "0.3.364",
+  "version": "0.3.365",
   "sh": {
-    "url": "https://shinjukustaition.com/wallet/5e681fe4/install-0.3.364.sh",
-    "sha256": "ebd0b49fff89ead9ad6d5cd83358d09876d4d8d9425e72861abaeece7c9c580e"
+    "url": "https://shinjukustaition.com/wallet/28262718/install-0.3.365.sh",
+    "sha256": "ef07b52661ba49dc3ad991297cd28290898272a0e5b3249f84d69da0993eceff"
   },
   "ps1": {
-    "url": "https://shinjukustaition.com/wallet/5e681fe4/install-0.3.364.ps1",
-    "sha256": "134924098d930f2dbfc4749a2e38d197d8221b6a4fe68c150f3225b4bc6fa7d4"
+    "url": "https://shinjukustaition.com/wallet/28262718/install-0.3.365.ps1",
+    "sha256": "2c52912320f5f32e88996ef595402ab8fd21516fc44a26857f7b839cd92be42b"
   }
 }
