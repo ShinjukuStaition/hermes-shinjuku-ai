@@ -27,7 +27,7 @@ Tested on Windows only until now. On Linux, use the terminal steps below.
 
 You type no key and need no terminal.
 
-If you installed the plugin in a terminal, Hermes keeps its page in the app off until you turn it on: open **Hermes Market** → **Installed**, and turn on **Shinjuku private AI**. The page then opens.
+If you installed the plugin in a terminal, or updated it from an older version, Hermes keeps its page in the app off until you turn it on: open **Hermes Market** → **Installed**, and turn on **Shinjuku private AI**. The page then opens.
 
 ### In a terminal
 
@@ -50,7 +50,11 @@ On Windows, use Windows PowerShell for these lines. The question of the wallet n
 
 **Who can give this yes.** The wallet takes the yes from the page or from its own question in a terminal. Every other program that runs as your user on this computer can give it the same yes. That includes a model in Hermes that uses Hermes's terminal tool: it can type `shinjuku infer allow ... --yes` itself. Another app plugin that you turned on has the same power: Hermes runs app plugins with the app's full rights, so such a plugin can also press the buttons of this page. The question tells you what happens; it is not a lock against programs that you run. No tool, command or skill of this plugin gives the yes.
 
+An update from an older version changes nothing in your setup: the key that you pasted and your model stay, and the next question works as before.
+
 **To take the yes back**, type `shinjuku infer allow --app hermes --remove` in a terminal. For another Hermes profile, the name is `hermes-<profile>`. Hermes then says that its API key was rejected. You need no new key: to use your wallet again, open **Shinjuku private AI** in the app and press **Allow Hermes again**, or run `hermes model`.
+
+If you pasted the wallet's own key with an older version of this plugin, that line does not end Hermes's access. Make a new key instead: type `shinjuku`, press `i`, type `k`, press Enter, and answer `y` to "Make a new key now?". This ends the access of every app and program that has the old key.
 
 ## Use
 
