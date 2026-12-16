@@ -639,7 +639,7 @@ def _price_atomic(pricing: Any) -> int | None:
 
 
 def _usdc(atomic: int) -> str:
-    """USDC millionths rounded UP to two significant digits ("0.001649" -> "0.0017"), so "up to" is never below the
+    """USDC millionths rounded UP to two significant digits ("0.001649" -> "0.0017"), so it is never below the
     wallet's number."""
     if atomic <= 0:
         return "0"
@@ -809,12 +809,14 @@ OUTSIDE_TOOLSETS = ("web", "browser", "x_search", "vision", "video", "image_gen"
 # What the user reads for each group (Hermes's own labels in hermes_cli/tools_config.py and main_provider_setup.py;
 # "video analysis" and "connected apps" are this plugin's words).
 # Each menu row shows the wallet's own price for a short question paid on its own (the address's pricing) and its ZDR
-# state; no table here, because a number measured on one day and in one payment way goes stale. PRICE_AFTER, printed
+# state, and the title above the list says what that price is; no table here, because a number measured on one day and in one payment way goes stale. PRICE_AFTER, printed
 # after the pick, says what a Hermes question costs: Hermes's menu has no line under the list (Hermes 0.23.6).
-PRICE_AFTER = ("The prices in the list are your wallet's prices for a short question, paid on its own. A question in Hermes is "
-               "longer, because Hermes sends its tools and instructions with it: paid on its own, it costs more, and your "
-               "wallet checks the price before each question. Paid from your AI credit (beta), an answer costs only what it "
-               "used. shinjuku payments shows what each answer cost.")
+# DEEPSEEK_IN_HERMES: our own payments of 5 to 16 December 2026 for one short question in a new chat, 0.002666 to 0.007101 USDC.
+DEEPSEEK_IN_HERMES = "Our short first questions to DeepSeek (V4.1 Flash) in Hermes cost 0.003 to 0.007 USDC each in December 2026."
+PRICE_AFTER = ("The prices in the list are your wallet's prices for a short question outside Hermes. Hermes sends its tools and "
+               f"instructions with each question, so an answer in Hermes usually costs more. {DEEPSEEK_IN_HERMES} Your wallet checks "
+               "the price before each question. Paid from your AI credit (beta), an answer costs only what it used. shinjuku "
+               "payments shows what each answer cost.")
 # Lyber's ZDR (zero data retention) state in the wallet's own words (models.mjs zdrWords). The wallet says nothing for
 # "unknown"; the menu says "ZDR unknown", so the user sees it before the pick.
 ZDR_WORDS = {"zdr": "ZDR per Lyber", "coming_soon": "ZDR coming soon", "not_zdr": "no ZDR stated"}
@@ -1112,13 +1114,18 @@ def _allowed_by_wallet(key: str) -> int | None:
     return None
 
 
+def _price_words(row: dict) -> str:
+    """The wallet's own quote for a short question outside Hermes; the words around the list say so. Not "up to": Hermes sends more
+    text with each question, and an answer there can cost more."""
+    return f"{_usdc(row['price'])} USDC" if row.get("price") is not None else "no price from your wallet now"
+
+
 def _model_notes(models: list[str]) -> dict[str, str]:
     """What Hermes shows after each model's id: the wallet's plain name ("DeepSeek (V4.1 Flash)"), its price, its ZDR state."""
     notes = {}
     for m in models:
         row = _row(m) or {}
-        price = (f"a short question up to {_usdc(row['price'])} USDC" if row.get("price") is not None
-                 else "no price from your wallet now")
+        price = _price_words(row)
         zdr = ZDR_WORDS.get(row.get("zdr") or "", "ZDR unknown")
         name = row.get("name") if row.get("name") and row.get("name") != m else ""
         notes[m] = ", ".join(part for part in (name, price, zdr) if part)
@@ -1172,7 +1179,7 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     # The title is one row of Hermes's menu, cut at the window's edge, so it stays under 80 characters. Choosing saves
     # the model and Hermes then signs out the login of another active provider (persist_model_selection, Hermes 0.23.6).
     model = prompt_model_selection(models, current_model=current_model, notes=notes or None,
-                                   title="Select default model (this signs out another provider's login):")
+                                   title="Pick a model (price: a short question outside Hermes; signs out another login):")
     if not model:
         _say("No model was chosen, so Hermes keeps its model.")
         return

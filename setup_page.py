@@ -25,10 +25,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEFAULT_BASE_URL, NAMES, OLD_WALLET, PROXY_WORDS,
+from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEEPSEEK_IN_HERMES, DEFAULT_BASE_URL, NAMES, OLD_WALLET, PROXY_WORDS,
                USER_SAID_NO, WALLET_PAGE, _app_name, _child_env, _fetch_installer, _find_wallet, _installer, _installer_command,
-               _installer_env, _key_is_refused, _proxy_in_the_way, _row, _secret, _set_paid_titles, _titles_are_paid,
-               _tools_still_on, _turn_off_outside_tools, _usdc, shinjuku)
+               _installer_env, _key_is_refused, _price_words, _proxy_in_the_way, _row, _secret, _set_paid_titles, _titles_are_paid,
+               _tools_still_on, _turn_off_outside_tools, shinjuku)
 
 logger = logging.getLogger(__name__)
 
@@ -456,7 +456,9 @@ class Setup:
         keep_paid = titles_paid and _model_in_use()[1]  # chosen here before; at the first setup the free title is the default
         self._show(say="")
         chosen = self._ask(
-            "Choose the model that answers you in Hermes.\nThis signs out another provider that is active in Hermes now.",
+            "Choose the model that answers you in Hermes.\nHermes sends its tools and instructions with each question, so an answer in "
+            f"Hermes usually costs more than the price in this list. {DEEPSEEK_IN_HERMES}\nThis choice signs out another provider that is "
+            "active in Hermes now.",
             {"properties": {
                 "model": {"type": "string", "title": "Model", "enum": models, "default": now if now in models else models[0],
                           "enumNames": [_model_words(model) for model in models]},
@@ -517,8 +519,7 @@ def _usdc_atoms(balance: dict) -> int | None:
 def _model_words(model: str) -> str:
     """A model in the page's list: its plain name and the wallet's own price."""
     row = _row(model) or {}
-    price = f"a short question costs up to {_usdc(row['price'])} USDC" if row.get("price") is not None else "no price from your wallet now"
-    return f"{row.get('name') or model}: {price}"
+    return f"{row.get('name') or model}: " + (f"{_price_words(row)} for a short question outside Hermes" if row.get("price") is not None else _price_words(row))
 
 
 def _model_in_use() -> tuple[str, bool]:
