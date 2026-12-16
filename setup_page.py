@@ -32,6 +32,8 @@ STEPS = ("Install the wallet", "Set up your wallet", "Allow Hermes", "Choose a m
 INSTALL, SETUP, ALLOW, MODEL, MONEY = range(len(STEPS))
 INSTALL_SECONDS, CALL_SECONDS, ALLOW_SECONDS = 1800, 900, 300
 START_USDC = "0.30"
+QUESTION_SECONDS, MONEY_SECONDS = 1800, 7200
+CHAT_WORDS = " For another folder, cancel and tell me which one."  # the wallet's words for a chat; here the list is all there is
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ALLOW_QUESTION = ("Allow Hermes to use your private AI?\nHermes then pays for each answer from your wallet, with no question before it. "
                   "The wallet's private AI starts now, and again each time you sign in to this computer.")
@@ -140,7 +142,8 @@ class Setup:
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
         self._form: dict | None = None
-        self._answered: Any = None
+        self._reply: Any = None
+        self._kept: tuple | None = None
         self._later = threading.Event()
         self._command = ""  # one wallet for the whole script: the one found or installed at its start
         self._ready = (0.0, False)
@@ -169,13 +172,17 @@ class Setup:
 
     def answer(self, form_id: str, accept: bool, content: dict) -> bool:
         with self._lock:
-            form, reply = self._form, self._answered
+            form = self._form
             if not form or form["id"] != form_id:
                 return False
-            self._form = self._answered = None
-        fields = form["schema"].get("properties") or {}
-        kept = {name: value for name, value in content.items() if name in fields and isinstance(value, (bool, str))}
-        reply({"action": "accept", "content": kept} if accept else {"action": "decline"})
+            fields = form["schema"].get("properties") or {}
+            kept = {name: value for name, value in content.items() if name in fields and isinstance(value, (bool, str))}
+            result = {"action": "accept", "content": kept} if accept else {"action": "decline"}
+            reply, self._reply, self._form = self._reply, None, None
+            if reply is None:  # the wallet closed its question before the person was ready: _call asks it again
+                self._kept = (form["message"], form["schema"], result)
+        if reply:
+            reply(result)
         return True
 
     def later(self) -> None:
@@ -203,14 +210,42 @@ class Setup:
         return ready
 
     def _put_form(self, message: str, schema: dict, number: Any, reply: Any, yes: str = "Continue", no: str = "Not now") -> None:
+        message = message.replace(CHAT_WORDS, "")
         with self._lock:
-            self._form = {"id": uuid.uuid4().hex, "number": number, "message": message, "schema": schema, "yes": yes, "no": no}
-            self._answered = reply
+            kept, self._kept = self._kept, None
+            if not kept or kept[:2] != (message, schema):
+                kept = None
+                same = self._form and (self._form["message"], self._form["schema"]) == (message, schema)
+                self._form = {"id": self._form["id"] if same else uuid.uuid4().hex, "number": number, "message": message,
+                              "schema": schema, "yes": yes, "no": no}
+                self._reply = reply
+        if kept:  # the person answered this same question a moment ago
+            reply(kept[2])
 
-    def _withdraw_form(self, number: Any) -> None:
+    def _close_question(self, number: Any) -> None:
+        """The wallet waits no longer. The question stays on the page, and _call asks the wallet for it again."""
         with self._lock:
             if self._form and self._form["number"] == number:
-                self._form = self._answered = None
+                self._reply = None
+
+    def _call(self, wallet: Wallet, tool: str, arguments: dict | None = None) -> dict:
+        """A wallet tool that can ask the person. The wallet waits less than a minute in one call, so the call goes again as
+        long as its question has no answer."""
+        until = time.monotonic() + QUESTION_SECONDS
+        while True:
+            answer = wallet.call(tool, arguments)
+            if not self._unanswered(until):
+                return answer
+
+    def _unanswered(self, until: float) -> bool:
+        """True when the wallet's call ended before the person answered its question: the same call then asks it again."""
+        with self._lock:
+            if self._kept is None and not (self._form and self._form["number"] is not None):
+                return False
+            self._reply = None
+            if time.monotonic() > until:
+                raise Stop("You did not answer, so setup stopped here. What is done stays done.")
+            return True
 
     def _ask(self, message: str, schema: dict | None = None, **buttons: str) -> dict | None:
         """The plugin's own question, in the same form. The fields after a yes, None after a no."""
@@ -229,7 +264,7 @@ class Setup:
             else:
                 self._command = _find_wallet() or self._install(update=False)
                 self._show(step=SETUP if only != "money" else MONEY, say="Opening your Shinjuku wallet…")
-                wallet = Wallet(self._command, self._put_form, self._withdraw_form)
+                wallet = Wallet(self._command, self._put_form, self._close_question)
                 if "shinjuku_setup" in wallet.tools():
                     self._set_up(wallet)
                 if only == "money":
@@ -249,7 +284,7 @@ class Setup:
             self._show(state="stopped", say=f"Setup stopped because of a fault ({type(exc).__name__}). Try again.", detail="", money=None)
         finally:
             with self._lock:
-                self._form = self._answered = None
+                self._form = self._reply = self._kept = None
             if wallet:
                 wallet.close()
 
@@ -280,8 +315,17 @@ class Setup:
 
     def _set_up(self, wallet: Wallet) -> None:
         self._show(step=SETUP, say="Your wallet asks you a few questions.")
+        until = time.monotonic() + QUESTION_SECONDS
         answer = wallet.call("shinjuku_setup")
-        while answer.get("ok") and answer.get("stage") != "done":
+        while True:
+            if not answer.get("ok"):
+                # The wallet closes its question after some minutes; with the question still on the page, ask for it again.
+                if not self._unanswered(until):
+                    break
+                answer = wallet.call("shinjuku_setup")
+                continue
+            if answer.get("stage") == "done":
+                break
             progress = answer.get("progress")
             self._show(say=str(answer.get("say") or "Setting up your wallet…"), detail=progress if isinstance(progress, str) else "")
             time.sleep(2)
@@ -364,7 +408,7 @@ class Setup:
             "Choose the model that answers you in Hermes.\nThis signs out another provider that is active in Hermes now.",
             {"properties": {
                 "model": {"type": "string", "title": "Model", "enum": models, "default": now if now in models else models[0],
-                          "enumNames": [f"{model} ({notes[model]})" if notes.get(model) else model for model in models]},
+                          "enumNames": [notes.get(model) or model for model in models]},
                 "free_titles": {"type": "boolean", "title": "Free chat titles", "default": True,
                                 "description": "Hermes names each chat from your first words. Off: Hermes pays the model for a title."},
                 **({"outside_off": {"type": "boolean", "title": "Turn off Hermes's web search and other outside tools", "default": False,
@@ -382,17 +426,23 @@ class Setup:
         """The wallet's one-time address (it asks for a backup first), then its balance until money is there or the person goes on."""
         self._show(step=MONEY, say="Getting an address for your money…", detail="")
         before = _usdc_atoms(wallet.call("wallet_balance"))
-        answer = wallet.call("wallet_add_funds")
+        answer = self._call(wallet, "wallet_add_funds")
         while answer.get("ok") and not answer.get("address") and answer.get("requestId") and not self._later.wait(5):
             self._show(say=str(answer.get("say") or ""))
             answer = wallet.call("wallet_add_funds", {"request_id": answer["requestId"]})
         if self._later.is_set():
             return
+        if answer.get("error") == "backup_needed":
+            raise Stop("Your wallet gives an address for money after its backup. Your setup is kept: press Back, then Add money, when you are ready.")
         if not answer.get("address"):
             raise Stop(str(answer.get("say") or "The wallet gave no address. Try again."))
         self._show(say=f"Send about {START_USDC} USDC on Solana to this address, from any wallet or exchange. It pays for your answers.",
                    money={"address": answer["address"], "picture": answer.get("picture")})
+        until = time.monotonic() + MONEY_SECONDS
         while not self._later.wait(10):
+            if time.monotonic() > until:
+                self._later.set()
+                return
             balance = wallet.call("wallet_balance")
             self._show(detail=str(balance.get("say") or ""))
             now = _usdc_atoms(balance)

@@ -165,7 +165,7 @@ function Page({ ctx, scope }) {
           }, step)
         })
       }),
-      running && data.say && row(!data.form && !data.money && jsx(Loader, { className: 'size-4' }, 'wait'), jsx('p', { className: 'text-sm', children: data.say }, 'say')),
+      running && data.say && !data.form && row(!data.money && jsx(Loader, { className: 'size-4' }, 'wait'), jsx('p', { className: 'text-sm', children: data.say }, 'say')),
       running && data.form && jsx(Question, { form: data.form, send }, data.form.id),
       running && data.money && !data.form && jsx(Money, { money: data.money, send }),
       running && data.detail && jsx('p', { className: quiet, children: data.detail }),
