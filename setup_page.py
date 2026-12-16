@@ -327,6 +327,8 @@ class Setup:
                     key, money = self._allow()
                     if only != "again" or not _model_in_use()[1]:
                         self._choose_model(key)
+                    else:  # the model stays; the page says "ready" only when the address answers
+                        self._list_of_models(key)
                     if money == "empty":
                         self._add_money(wallet, empty=True)
             state = "done"
@@ -437,19 +439,21 @@ class Setup:
             answer = {}
         return code, answer if isinstance(answer, dict) else {}
 
+    def _list_of_models(self, key: str) -> list[str]:
+        """The wallet's models. Its address needs some seconds after a start, so this asks more than once."""
+        for _ in range(ADDRESS_TRIES):
+            models = shinjuku.fetch_models(api_key=key)
+            if models:
+                return models
+            time.sleep(1)
+        raise Stop("Your wallet gave no list of models just now, so Hermes keeps its model. Wait a minute, then try again.")
+
     def _choose_model(self, key: str) -> None:
         from hermes_cli.config import read_raw_config
         from hermes_cli.model_setup import persist_model_selection
 
         self._show(step=MODEL, say="Reading your wallet's list of models…", detail="")
-        models = None
-        for _ in range(ADDRESS_TRIES):
-            models = shinjuku.fetch_models(api_key=key)
-            if models:
-                break
-            time.sleep(1)
-        if not models:
-            raise Stop("Your wallet gave no list of models just now, so no model was chosen. Wait a minute, then try again.")
+        models = self._list_of_models(key)
         config = read_raw_config()
         tools, titles_paid = _tools_still_on(), _titles_are_paid()
         now = (config.get("model") or {}).get("default") if isinstance(config.get("model"), dict) else None
