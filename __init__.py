@@ -54,10 +54,13 @@ START_STEP = "type shinjuku in a terminal and press i; if it asks to start the p
 # The key is made by the wallet. A new user of 2026-12-16 had no wallet: the words named only the shinjuku command, which that
 # user did not have ("command not found"), so the first line says where the wallet comes from.
 WALLET_STEP = (
-    "You need the Shinjuku wallet on this computer first. No wallet yet? Press Enter here and follow these steps:\n"
-    "  1. Install it: open https://shinjukustaition.com/wallet and copy the line for your system into a terminal.\n"
-    "  2. In a new terminal, type shinjuku. Press a to add some USDC, then i to start your private AI and see its key.\n"
-    "  3. Run hermes model again, choose Shinjuku private AI and paste the key.")
+    "This needs the Shinjuku wallet on this computer.\n"
+    "If you have it: in a new terminal, type shinjuku and press i. If it asks to start the private AI address, answer y. "
+    "Copy the key and paste it here.\n"
+    "If you do not have it: press Enter here, then\n"
+    "  1. open https://shinjukustaition.com/wallet and copy the line for your system into a terminal;\n"
+    "  2. in a new terminal, type shinjuku, press a to add some USDC, then press i to see your key;\n"
+    "  3. run hermes model again and choose Shinjuku private AI.")
 
 NAMES = ("shinjuku", "shinjuku-ai")
 PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy")
@@ -923,7 +926,7 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
     typed, models = False, None
     for _ in range(KEY_TRIES):
         if not key:
-            _say(f"{WALLET_STEP}\nWith the wallet: to see the key of its private AI address, {START_STEP}.")
+            _say(WALLET_STEP)
             key = prompt("SHINJUKU_API_KEY", password=True)
             if not key:
                 note_setup_failure("auth")
