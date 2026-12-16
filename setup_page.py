@@ -439,15 +439,14 @@ class Setup:
         if not answer.get("depositAddress"):
             raise Stop(str(answer.get("say") or "The wallet gave no address. Try again."))
         self._show(say=f"Send about {START_USDC} USDC on Solana to this address, from any wallet or exchange. It pays for your answers.",
+                   detail="This page goes on by itself when your USDC is in your private balance. That takes a few minutes after you send it.",
                    money={"address": answer["depositAddress"], "picture": answer.get("picture")})
         until = time.monotonic() + MONEY_SECONDS
         while not self._later.wait(10):
             if time.monotonic() > until:
                 self._later.set()
                 return
-            balance = wallet.call("wallet_balance")
-            self._show(detail=str(balance.get("say") or ""))
-            now = _usdc_atoms(balance)
+            now = _usdc_atoms(wallet.call("wallet_balance"))
             if now > before:
                 return
             before = now
