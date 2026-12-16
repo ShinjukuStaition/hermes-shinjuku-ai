@@ -65,7 +65,7 @@ function openAfterInstall(ctx) {
         stop()
       }
       opened = true
-    } else if (++tries > 60 || !here.startsWith(PATH)) {
+    } else if (++tries > 15 || !here.startsWith(PATH)) {
       stop()
     }
   }, 1000)
@@ -77,8 +77,8 @@ export default {
   register(ctx) {
     ctx.register({ id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(Page, { ctx }) })
     ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PATH, label: 'Shinjuku private AI', codicon: 'lock' } })
-    if (!ctx.storage.get('opened', false)) {
-      ctx.storage.set('opened', true)
+    if (!ctx.storage.get('opened-2', false)) {
+      ctx.storage.set('opened-2', true)
       openAfterInstall(ctx)
     }
   }
