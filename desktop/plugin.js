@@ -90,14 +90,17 @@ function Money({ money }) {
 }
 
 function Welcome({ data, send }) {
-  const chat = jsx(Button, { onClick: () => host.navigate('/'), children: 'Start a chat' }, 'chat')
-  if (data.ready) {
+  if (data.ready || data.state === 'done') {
+    const chat = () => {
+      void send('/home', {})
+      host.navigate('/')
+    }
     return jsxs('div', {
       className: box,
       children: [
-        jsx('p', { className: 'font-medium', children: 'Shinjuku private AI is ready in Hermes.' }),
+        jsx('p', { className: 'font-medium', children: data.say || 'Shinjuku private AI is ready in Hermes.' }),
         row(
-          chat,
+          jsx(Button, { onClick: chat, children: 'Start a chat' }, 'chat'),
           jsx(Button, { variant: 'outline', onClick: () => send('/start', { only: 'money' }), children: 'Add money' }, 'money'),
           jsx(Button, { variant: 'outline', onClick: () => send('/start', { only: 'model' }), children: 'Choose another model' }, 'model')
         )
@@ -153,11 +156,11 @@ function Page({ ctx, scope }) {
     children: [
       jsx('h2', { className: 'text-lg font-medium', children: 'Shinjuku private AI' }),
       !data && jsx('p', { className: quiet, children: query.error ? 'This page cannot reach the plugin in Hermes yet. Wait a minute.' : 'Loading…' }),
-      data && data.state !== 'idle' && jsx('ol', {
+      (running || again === 'stopped') && jsx('ol', {
         className: 'flex flex-col gap-1 text-sm',
         children: data.steps.map((step, at) => {
-          const past = data.state === 'done' || at < data.step
-          const here = data.state !== 'done' && at === data.step
+          const past = at < data.step
+          const here = at === data.step
           return jsx('li', {
             className: here ? 'font-medium' : 'text-muted-foreground',
             children: `${past ? '✓' : at + 1 + '.'} ${step}`
@@ -171,19 +174,12 @@ function Page({ ctx, scope }) {
       running && !data.form && data.step === data.steps.length - 1 && row(
         jsx(Button, { variant: 'outline', onClick: () => send('/later', {}), children: 'I will add money later' }, 'later')
       ),
-      again === 'idle' && jsx(Welcome, { data, send }),
+      (again === 'idle' || again === 'done') && jsx(Welcome, { data, send }),
       again === 'stopped' && jsxs('div', {
         className: box,
         children: [
           jsx('p', { className: 'text-sm', children: data.say }),
           row(jsx(Button, { onClick: () => send('/home', {}), children: 'Back' }, 'back'))
-        ]
-      }),
-      again === 'done' && jsxs('div', {
-        className: box,
-        children: [
-          jsx('p', { className: 'font-medium', children: data.say }),
-          row(jsx(Button, { onClick: () => { void send('/home', {}); host.navigate('/') }, children: 'Start a chat' }, 'chat'))
         ]
       })
     ]
