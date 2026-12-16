@@ -25,9 +25,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEFAULT_BASE_URL, NAMES, OLD_WALLET, OUTSIDE_TOOLSETS, PROXY_WORDS,
+from . import (ADDRESS_TRIES, ALLOWED, ALLOWED_NO_MONEY, DEFAULT_BASE_URL, NAMES, OLD_WALLET, PROXY_WORDS,
                USER_SAID_NO, WALLET_PAGE, _app_name, _child_env, _fetch_installer, _find_wallet, _installer, _installer_command,
-               _installer_env, _key_is_refused, _proxy_in_the_way, _row, _secret, _set_paid_titles, _turn_off_toolsets, _usdc, shinjuku)
+               _installer_env, _key_is_refused, _proxy_in_the_way, _row, _secret, _set_paid_titles, _titles_are_paid,
+               _tools_still_on, _turn_off_outside_tools, _usdc, shinjuku)
 
 logger = logging.getLogger(__name__)
 
@@ -390,13 +391,12 @@ class Setup:
     def _allow(self) -> tuple[str, str]:
         """The question before Hermes may spend. (key, money) after a yes. The wallet gets only the key's SHA-256."""
         self._show(step=ALLOW, say="", detail="")
-        kept = _secret("SHINJUKU_API_KEY")
-        key = kept or secrets.token_hex(32)
         if self._ask(ALLOW_QUESTION, yes="Yes, allow", no="No") is None:
             raise Stop("Hermes may not use your Shinjuku wallet: you answered no. Your wallet stays as it is.")
         updated = False
         while True:
             self._show(step=ALLOW, say="Starting your private AI…")
+            key = _secret("SHINJUKU_API_KEY") or secrets.token_hex(32)  # read after the question, which can stay open for long
             code, answer = self._allow_call(key)
             if code == OLD_WALLET:
                 if updated:
@@ -419,10 +419,11 @@ class Setup:
                              f"name: shinjuku infer allow --app {_app_name()} --remove")
                        if answer.get("error") == "allow_list_full"
                        else "Your wallet could not start its private AI, so nothing was changed in Hermes. Try again.")
-        if key != kept:
-            from hermes_cli.config import save_env_value_secure
+        from hermes_cli.config import save_env_value_secure
 
-            save_env_value_secure("SHINJUKU_API_KEY", key)
+        # Always, also for a key that was saved before: another window can have written a different one to Hermes's .env file
+        # meanwhile, and this process does not see that. Hermes must hold the key that the wallet allows now.
+        save_env_value_secure("SHINJUKU_API_KEY", key)
         # Exit 0 also comes when the wallet does not know its balance; its "money" field tells the two apart.
         return key, "empty" if code == ALLOWED_NO_MONEY else "ready" if answer.get("money") == "ready" else "unknown"
 
@@ -450,28 +451,30 @@ class Setup:
         if not models:
             raise Stop("Your wallet gave no list of models just now, so no model was chosen. Wait a minute, then try again.")
         config = read_raw_config()
-        agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
-        off = agent.get("disabled_toolsets") or []
-        off = [str(name) for name in off] if isinstance(off, list) else None
+        tools, titles_paid = _tools_still_on(), _titles_are_paid()
         now = (config.get("model") or {}).get("default") if isinstance(config.get("model"), dict) else None
+        keep_paid = titles_paid and _model_in_use()[1]  # chosen here before; at the first setup the free title is the default
         self._show(say="")
         chosen = self._ask(
             "Choose the model that answers you in Hermes.\nThis signs out another provider that is active in Hermes now.",
             {"properties": {
                 "model": {"type": "string", "title": "Model", "enum": models, "default": now if now in models else models[0],
                           "enumNames": [_model_words(model) for model in models]},
-                "free_titles": {"type": "boolean", "title": "Free chat titles", "default": True,
-                                "description": "Hermes names each chat from your first words. Off: Hermes pays the model for a title."},
+                **({"free_titles": {"type": "boolean", "title": "Free chat titles", "default": not keep_paid,
+                                    "description": "Hermes names each chat from your first words. Off: Hermes pays the model for a title."}}
+                   if titles_paid is not None else {}),
                 **({"outside_off": {"type": "boolean", "title": "Turn off Hermes's web search and other outside tools", "default": False,
                                     "description": "They send your words or links to other companies, outside the private AI."}}
-                   if off is not None and any(name not in off for name in OUTSIDE_TOOLSETS) else {}),
+                   if tools else {}),
             }, "required": ["model"]}, yes="Use this model", no="Not now")
         if chosen is None or chosen.get("model") not in models:
             raise Stop("No model was chosen, so Hermes keeps its model.")
         persist_model_selection(chosen["model"], "shinjuku", base_url=DEFAULT_BASE_URL, api_mode="chat_completions")
-        _set_paid_titles(chosen.get("free_titles") is False)
-        if chosen.get("outside_off") is True and off is not None:
-            _turn_off_toolsets(off + [name for name in OUTSIDE_TOOLSETS if name not in off])
+        # These two read the settings again at the write: another window can have changed them while this question was open.
+        if titles_paid is not None:
+            _set_paid_titles(chosen.get("free_titles") is False, titles_paid)
+        if chosen.get("outside_off") is True and tools:
+            _turn_off_outside_tools(tools)
 
     def _add_money(self, wallet: Wallet, empty: bool) -> None:
         """The wallet's one-time address (it asks for a backup first), then its balance until money is there or the person goes on."""

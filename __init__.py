@@ -841,34 +841,69 @@ def _wrapped(text: str, columns: int | None = None) -> str:
     return nl.join(textwrap.fill(line, width=width, break_long_words=False, break_on_hyphens=False) if line.strip() else line
                    for line in str(text).split(nl))
 
-def _turn_off_toolsets(names: list[str]) -> None:
+def _tools_still_on() -> list[str] | None:
+    """The outside tools that Hermes's settings do not turn off now; None when that setting is not a list."""
+    from hermes_cli.config import read_raw_config
+
+    agent = read_raw_config().get("agent")
+    off = agent.get("disabled_toolsets") if isinstance(agent, dict) else None
+    if (agent is not None and not isinstance(agent, dict)) or (off is not None and not isinstance(off, list)):
+        return None
+    return [name for name in OUTSIDE_TOOLSETS if name not in (off or [])]
+
+
+def _turn_off_outside_tools(names: list[str]) -> list[str]:
+    """Adds *names* to the tools that are off and returns the ones it added. It reads the list here, at the write: the person
+    can have changed it in another window while a question was open, and this must never turn a tool on again."""
     from hermes_cli.config import load_config, save_config
 
-    config = load_config()
-    config.setdefault("agent", {})["disabled_toolsets"] = names
-    save_config(config)
+    new = [name for name in _tools_still_on() or [] if name in names]
+    if new:
+        config = load_config()
+        agent = config.setdefault("agent", {})
+        agent["disabled_toolsets"] = [*(agent.get("disabled_toolsets") or []), *new]
+        save_config(config)
+    return new
 
 
-def _set_paid_titles(paid: bool) -> None:
+def _titles_are_paid() -> bool | None:
+    """True when Hermes asks this model for chat titles, False when its titles are free. None when there is nothing to choose:
+    no titles, a title route that the person set to another model, or settings that this plugin cannot read."""
+    from hermes_cli.config import read_raw_config
+
+    aux = read_raw_config().get("auxiliary")
+    title = aux.get("title_generation") if isinstance(aux, dict) else None
+    if (aux is not None and not isinstance(aux, dict)) or (title is not None and not isinstance(title, dict)):
+        return None
+    title = title or {}
+    if not _on(title.get("enabled", True)) or str(title.get("provider") or "auto").strip().lower() not in ("auto", "main") \
+            or any(str(title.get(key) or "").strip() for key in ("model", "base_url")):
+        return None
+    return _on(title.get("model_upgrade_enabled", True))
+
+
+def _set_paid_titles(paid: bool, before: bool | None) -> bool:
+    """Writes the person's choice. *before* is the setting that the question showed: when it changed while the question was
+    open, the newer setting stays. True when the setting is now *paid*."""
     from hermes_cli.config import load_config, save_config
 
+    now = _titles_are_paid()
+    if now is None or now != before or now == paid:
+        return now == paid
     config = load_config()
     config.setdefault("auxiliary", {}).setdefault("title_generation", {})["model_upgrade_enabled"] = paid
     save_config(config)
+    return True
 
 
 def _ask_about_outside_tools() -> None:
     """One question, default no. Only a yes writes config.yaml, once, and says what it wrote."""
-    from hermes_cli.config import read_raw_config
     from hermes_cli.setup import prompt_yes_no
 
-    agent = read_raw_config().get("agent")
-    kept = agent.get("disabled_toolsets") if isinstance(agent, dict) else None
-    if kept is not None and not isinstance(kept, list):
+    new = _tools_still_on()
+    if new is None:
         _say("agent.disabled_toolsets in config.yaml is not a list, so it was left as it is.")
         return
-    off = [str(name) for name in kept or []]
-    new = [name for name in OUTSIDE_TOOLSETS if name not in off]
     if not new:
         return
     _say("\nThese tools can send your words or links to other companies, outside the private AI: " + ", ".join(OUTSIDE_WORDS.get(name, name) for name in new)
@@ -882,8 +917,9 @@ def _ask_about_outside_tools() -> None:
                          description=_wrapped(said)):
         _say("No tools were turned off.")
         return
-    _turn_off_toolsets(off + new)
-    _say(f"Written to config.yaml, agent.disabled_toolsets: {', '.join(new)}. To undo it, take these names out there.")
+    new = _turn_off_outside_tools(new)
+    _say(f"Written to config.yaml, agent.disabled_toolsets: {', '.join(new)}. To undo it, take these names out there." if new
+         else "Nothing was written: these tools are off already, or their setting changed while this question was open.")
 
 
 def _on(value: Any) -> bool:
@@ -904,23 +940,13 @@ def _ask_about_title_payment() -> None:
     from the first words and makes no model call. Both settings are on when config.yaml does not name them (Hermes's
     config_defaults.py). While titles are paid, the question offers the free title (default yes); while they are free,
     it offers to keep them free (default yes), so a no is the undo. Only an answer that changes the setting writes it."""
-    from hermes_cli.config import read_raw_config
     from hermes_cli.setup import prompt_yes_no
 
     again = "To change this, run hermes model again."
-    aux = read_raw_config().get("auxiliary")
-    title = aux.get("title_generation") if isinstance(aux, dict) else None
-    if (aux is not None and not isinstance(aux, dict)) or (title is not None and not isinstance(title, dict)):
-        _say("Your Hermes settings file has chat title settings that this step cannot read, so they were left as they are.")
+    before = _titles_are_paid()
+    if before is None:
         return
-    title = title or {}
-    if not _on(title.get("enabled", True)):
-        return
-    # A title route that the user set (another provider, model or address) is not this model: no question then.
-    if str(title.get("provider") or "auto").strip().lower() not in ("auto", "main") or any(
-            str(title.get(key) or "").strip() for key in ("model", "base_url")):
-        return
-    if _on(title.get("model_upgrade_enabled", True)):
+    if before:
         if not prompt_yes_no("Use a free chat title made from your first words, instead of a paid one?", default=True,
                              description="Otherwise Hermes pays the model at least once for a short title for each new chat."):
             _say(f"Chat titles stay paid: each new chat pays the model at least once for its title. {again}")
@@ -932,8 +958,7 @@ def _ask_about_title_payment() -> None:
             _say(f"Chat titles stay free. {again}")
             return
         paid, said = True, f"Saved: Hermes now pays the model at least once for a short title for each new chat. {again}"
-    _set_paid_titles(paid)
-    _say(said)
+    _say(said if _set_paid_titles(paid, before) else f"The chat title setting changed while this question was open, so it was left as it is. {again}")
 
 
 def _child_env(**more: str) -> dict[str, str]:
@@ -1125,7 +1150,9 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
         if allowed is None:
             note_setup_failure("auth")
             return
-        if new:
+        # The wallet now allows this key. Another window can have written a different one to Hermes's .env file while the wallet
+        # asked, and this process does not see that, so a key from that file is written again. One from Hermes's own store is not.
+        if new or _secret("SHINJUKU_API_KEY"):
             save_env_value_secure("SHINJUKU_API_KEY", key)
         for _ in range(ADDRESS_TRIES):
             models = shinjuku.fetch_models(api_key=key)
