@@ -833,9 +833,25 @@ def _wrapped(text: str, columns: int | None = None) -> str:
     return nl.join(textwrap.fill(line, width=width, break_long_words=False, break_on_hyphens=False) if line.strip() else line
                    for line in str(text).split(nl))
 
+def _turn_off_toolsets(names: list[str]) -> None:
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    config.setdefault("agent", {})["disabled_toolsets"] = names
+    save_config(config)
+
+
+def _set_paid_titles(paid: bool) -> None:
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    config.setdefault("auxiliary", {}).setdefault("title_generation", {})["model_upgrade_enabled"] = paid
+    save_config(config)
+
+
 def _ask_about_outside_tools() -> None:
     """One question, default no. Only a yes writes config.yaml, once, and says what it wrote."""
-    from hermes_cli.config import load_config, read_raw_config, save_config
+    from hermes_cli.config import read_raw_config
     from hermes_cli.setup import prompt_yes_no
 
     agent = read_raw_config().get("agent")
@@ -858,9 +874,7 @@ def _ask_about_outside_tools() -> None:
                          description=_wrapped(said)):
         _say("No tools were turned off.")
         return
-    config = load_config()
-    config.setdefault("agent", {})["disabled_toolsets"] = off + new
-    save_config(config)
+    _turn_off_toolsets(off + new)
     _say(f"Written to config.yaml, agent.disabled_toolsets: {', '.join(new)}. To undo it, take these names out there.")
 
 
@@ -882,7 +896,7 @@ def _ask_about_title_payment() -> None:
     from the first words and makes no model call. Both settings are on when config.yaml does not name them (Hermes's
     config_defaults.py). While titles are paid, the question offers the free title (default yes); while they are free,
     it offers to keep them free (default yes), so a no is the undo. Only an answer that changes the setting writes it."""
-    from hermes_cli.config import load_config, read_raw_config, save_config
+    from hermes_cli.config import read_raw_config
     from hermes_cli.setup import prompt_yes_no
 
     again = "To change this, run hermes model again."
@@ -910,9 +924,7 @@ def _ask_about_title_payment() -> None:
             _say(f"Chat titles stay free. {again}")
             return
         paid, said = True, f"Saved: Hermes now pays the model at least once for a short title for each new chat. {again}"
-    config = load_config()
-    config.setdefault("auxiliary", {}).setdefault("title_generation", {})["model_upgrade_enabled"] = paid
-    save_config(config)
+    _set_paid_titles(paid)
     _say(said)
 
 
@@ -981,29 +993,38 @@ def _install_wallet(update: bool) -> bool:
     if not prompt_yes_no("Update the Shinjuku wallet now?" if update else "Install the Shinjuku wallet now?", False, _wrapped(words)):
         _say(f"Nothing was changed. {AGAIN}")
         return False
+    body, problem = _fetch_installer(url, digest)
+    if body is None:
+        _say(f"{problem} Nothing was changed. {AGAIN}")
+        return False
+    with tempfile.TemporaryDirectory(prefix="shinjuku-install-") as folder:
+        code = _run(_installer_command(folder, url, body), SHINJUKU_NO_SETUP="1")
+    if code != 0:
+        _say(f"The wallet's installer did not finish (its text is above). {AGAIN}")
+    return code == 0
+
+
+def _fetch_installer(url: str, digest: str) -> tuple[bytes | None, str]:
+    """The installer's bytes when its SHA-256 is the one in installer.json, else None and why."""
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "hermes-shinjuku-ai"}), timeout=60) as response:
             body = response.read(MAX_INSTALLER_BYTES + 1)
     except (OSError, ValueError) as exc:
         logger.debug("shinjuku-ai: the installer was not downloaded: %s", type(exc).__name__)
-        _say(f"The wallet's installer did not download, so nothing was changed. Check your internet connection. {AGAIN}")
-        return False
+        return None, "The wallet's installer did not download. Check your internet connection."
     if len(body) > MAX_INSTALLER_BYTES or not hmac.compare_digest(hashlib.sha256(body).hexdigest(), digest):
-        _say(f"The wallet's installer is not the one this plugin knows (its SHA-256 differs), so it was not run. Nothing was "
-             f"changed. You can install the wallet from {WALLET_PAGE}.")
-        return False
-    with tempfile.TemporaryDirectory(prefix="shinjuku-install-") as folder:
-        script = Path(folder) / url.rsplit("/", 1)[1]
-        script.write_bytes(body)
-        if sys.platform == "win32":
-            shell = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-            command = [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
-        else:
-            command = ["/bin/sh", str(script)]
-        code = _run(command, SHINJUKU_NO_SETUP="1")
-    if code != 0:
-        _say(f"The wallet's installer did not finish (its text is above). {AGAIN}")
-    return code == 0
+        return None, (f"The wallet's installer is not the one this plugin knows (its SHA-256 differs), so it was not run. "
+                      f"You can install the wallet from {WALLET_PAGE}.")
+    return body, ""
+
+
+def _installer_command(folder: str, url: str, body: bytes) -> list[str]:
+    script = Path(folder) / url.rsplit("/", 1)[1]
+    script.write_bytes(body)
+    if sys.platform != "win32":
+        return ["/bin/sh", str(script)]
+    shell = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
 
 
 def _run(command: list[str], **more: str) -> int | None:
@@ -1054,6 +1075,19 @@ def _allowed_by_wallet(key: str) -> int | None:
     return None
 
 
+def _model_notes(models: list[str]) -> dict[str, str]:
+    """What Hermes shows after each model's id: the wallet's plain name ("DeepSeek (V4.1 Flash)"), its price, its ZDR state."""
+    notes = {}
+    for m in models:
+        row = _row(m) or {}
+        price = (f"a short question up to {_usdc(row['price'])} USDC" if row.get("price") is not None
+                 else "no price from your wallet now")
+        zdr = ZDR_WORDS.get(row.get("zdr") or "", "ZDR unknown")
+        name = row.get("name") if row.get("name") and row.get("name") != m else ""
+        notes[m] = ", ".join(part for part in (name, price, zdr) if part)
+    return notes
+
+
 def _model_setup(config: Any, current_model: str, args: Any) -> None:
     """The plugin's own ``hermes model`` step: the wallet and its yes, the model, then the two optional questions."""
     from agent.credential_pool import load_pool
@@ -1095,16 +1129,7 @@ def _model_setup(config: Any, current_model: str, args: Any) -> None:
                   "model again. If it fails again, type shinjuku in a terminal and press i: if it asks to start the private AI "
                   "address, answer y; if it shows the address and the key, press Enter: the address keeps running.")
         return
-    # Hermes shows each note after the model's id: the wallet's plain name of the model ("DeepSeek (V4.1 Flash)"), its
-    # price and its ZDR state.
-    notes = {}
-    for m in models:
-        row = _row(m) or {}
-        price = (f"a short question up to {_usdc(row['price'])} USDC" if row.get("price") is not None
-                 else "no price from your wallet now")
-        zdr = ZDR_WORDS.get(row.get("zdr") or "", "ZDR unknown")
-        name = row.get("name") if row.get("name") and row.get("name") != m else ""
-        notes[m] = ", ".join(part for part in (name, price, zdr) if part)
+    notes = _model_notes(models)
     # The title is one row of Hermes's menu, cut at the window's edge, so it stays under 80 characters. Choosing saves
     # the model and Hermes then signs out the login of another active provider (persist_model_selection, Hermes 0.23.6).
     model = prompt_model_selection(models, current_model=current_model, notes=notes or None,

@@ -1,56 +1,196 @@
-// Shinjuku private AI: the plugin's page in the Hermes app. PROOF ONLY (2026-12-16): one button, one checked download.
-import { Button, host, ListRow, ROUTES_AREA, SIDEBAR_NAV_AREA, useQuery } from '@hermes/plugin-sdk'
+// Shinjuku private AI: the plugin's page in the Hermes app. The steps and the questions come from setup_page.py and from the
+// wallet itself; this file only draws them and sends the person's click.
+import {
+  Button, Checkbox, CopyButton, host, Input, Loader, ROUTES_AREA, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  SIDEBAR_NAV_AREA, useQuery, useValue
+} from '@hermes/plugin-sdk'
+import { useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'shinjuku-ai'
 const PATH = '/shinjuku-ai'
 const MARKET = '/capabilities'
 const STAY = 5
-const mb = bytes => `${(bytes / 1e6).toFixed(1)} MB`
+const quiet = 'text-sm text-muted-foreground whitespace-pre-line'
+const box = 'flex flex-col gap-4 rounded-lg border border-border p-4'
+const row = (...children) => jsxs('div', { className: 'flex flex-wrap items-center gap-2', children })
 
-function Page({ ctx }) {
-  const status = useQuery({
-    queryKey: [ID, 'status'],
-    queryFn: () => ctx.rest('/status'),
-    retry: false,
-    refetchInterval: query => (query.state.data?.state === 'running' ? 500 : false)
-  })
-  const job = status.data
-  const start = async () => {
-    try {
-      await ctx.rest('/download', { method: 'POST', body: {} })
-    } catch {
-      host.notify({ kind: 'error', message: 'Hermes did not start the download. Try again.' })
-    }
-    void status.refetch()
+function Field({ name, field, value, set }) {
+  const id = `${ID}-${name}`
+  const label = jsx('label', { htmlFor: id, className: 'text-sm font-medium', children: field.title || name })
+  const why = field.description && jsx('p', { className: quiet, children: field.description })
+  if (field.type === 'boolean') {
+    return jsxs('div', {
+      className: 'flex items-start gap-3',
+      children: [
+        jsx(Checkbox, { id, checked: value === true, onCheckedChange: on => set(on === true) }),
+        jsxs('div', { className: 'flex flex-col gap-1', children: [label, why] })
+      ]
+    })
   }
-  const words = status.error
-    ? 'This page cannot reach the plugin in Hermes yet.'
-    : !job
-      ? 'Loading…'
-      : {
-          idle: 'It holds your USDC and pays for each answer. Nothing is on this computer yet.',
-          running: `Downloading: ${mb(job.done)}${job.total ? ` of ${mb(job.total)}` : ''}`,
-          checked: `Downloaded and checked: ${mb(job.done)}, version ${job.version}.`,
-          failed: job.error
-        }[job.state]
-
   return jsxs('div', {
-    className: 'mx-auto w-full max-w-3xl p-4',
+    className: 'flex flex-col gap-1',
     children: [
-      jsx('h2', { className: 'mb-2 text-base font-medium', children: 'Set up Shinjuku private AI' }),
-      jsx(ListRow, {
-        title: 'Shinjuku wallet',
-        description: words,
-        action: jsx(Button, {
-          size: 'sm',
-          disabled: !job || job.state === 'running',
-          onClick: start,
-          children: job?.state === 'running' ? 'Downloading…' : 'Set up for me'
+      label,
+      why,
+      field.enum
+        ? jsxs(Select, {
+            value: value || undefined,
+            onValueChange: set,
+            children: [
+              jsx(SelectTrigger, { id, className: 'w-full', children: jsx(SelectValue, { placeholder: 'Choose one' }) }),
+              jsx(SelectContent, {
+                children: field.enum.map((item, at) => jsx(SelectItem, { value: item, children: field.enumNames?.[at] || item }, item))
+              })
+            ]
+          })
+        : jsx(Input, { id, value: value || '', maxLength: field.maxLength, onChange: event => set(event.target.value) })
+    ]
+  })
+}
+
+function Question({ form, send }) {
+  const fields = Object.entries(form.schema.properties || {})
+  const [values, setValues] = useState(() => Object.fromEntries(fields.map(([name, field]) => [name, field.default])))
+  const [first, ...rest] = form.message.split('\n')
+  // A wallet question has its own yes box ("confirm"): the button is that yes. Its setup also offers a private AI tool for
+  // the app that asks ("privateInference", off by default): this page sets up the private AI itself, so it stays off.
+  const shown = fields.filter(([name]) => name !== 'confirm' && name !== 'privateInference')
+  const missing = (form.schema.required || []).some(name => name !== 'confirm' && (values[name] === undefined || values[name] === ''))
+  const accept = () => {
+    const content = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined && value !== ''))
+    send('/answer', { form: form.id, accept: true, content: 'confirm' in values ? { ...content, confirm: true } : content })
+  }
+  return jsxs('div', {
+    className: box,
+    children: [
+      jsx('p', { className: 'font-medium', children: first }),
+      rest.length > 0 && jsx('p', { className: quiet, children: rest.join('\n') }),
+      ...shown.map(([name, field]) =>
+        jsx(Field, { name, field, value: values[name], set: value => setValues(old => ({ ...old, [name]: value })) }, name)),
+      row(
+        jsx(Button, { disabled: missing, onClick: accept, children: form.yes }, 'yes'),
+        jsx(Button, { variant: 'outline', onClick: () => send('/answer', { form: form.id, accept: false }), children: form.no }, 'no')
+      )
+    ]
+  })
+}
+
+function Money({ money, send }) {
+  return jsxs('div', {
+    className: box,
+    children: [
+      money.picture && jsx('img', { src: money.picture, alt: 'QR code of the address', className: 'h-44 w-44 rounded bg-white p-1' }),
+      row(
+        jsx('code', { className: 'break-all text-sm select-all', children: money.address }, 'address'),
+        jsx(CopyButton, { text: money.address, label: 'Copy the address' }, 'copy')
+      ),
+      row(jsx(Button, { variant: 'outline', onClick: () => send('/later', {}), children: 'I will add money later' }, 'later'))
+    ]
+  })
+}
+
+function Welcome({ data, send }) {
+  const chat = jsx(Button, { onClick: () => host.navigate('/'), children: 'Start a chat' }, 'chat')
+  if (data.ready) {
+    return jsxs('div', {
+      className: box,
+      children: [
+        jsx('p', { className: 'font-medium', children: 'Shinjuku private AI is ready in Hermes.' }),
+        row(
+          chat,
+          jsx(Button, { variant: 'outline', onClick: () => send('/start', { only: 'money' }), children: 'Add money' }, 'money'),
+          jsx(Button, { variant: 'outline', onClick: () => send('/start', { only: 'model' }), children: 'Choose another model' }, 'model')
+        )
+      ]
+    })
+  }
+  const can = !data.mac && (data.installed || data.installable)
+  return jsxs('div', {
+    className: box,
+    children: [
+      jsx('p', { className: 'font-medium', children: 'Private AI models in Hermes, paid from your own wallet. No account and no card.' }),
+      jsx('p', {
+        className: quiet,
+        children: data.mac
+          ? 'The Shinjuku wallet does not run on macOS yet.'
+          : data.installed
+            ? 'Your Shinjuku wallet is on this computer. It asks you before Hermes may use it.'
+            : data.installable
+              ? 'This installs the Shinjuku wallet on this computer. The wallet holds your USDC and pays for each answer. It is a ' +
+                'separate program by Shinjuku, and its code is not public. Hermes downloads its installer from shinjukustaition.com ' +
+                'and checks it before it runs. The wallet then asks you its own questions on this page.'
+              : `This needs the Shinjuku wallet. Install it from ${data.page}, then come back here.`
+      }),
+      can && row(jsx(Button, { onClick: () => send('/start', { only: '' }), children: 'Set up for me' }, 'start'))
+    ]
+  })
+}
+
+function Page({ ctx, scope }) {
+  const query = useQuery({
+    queryKey: [ID, 'state', scope],
+    queryFn: () => ctx.rest('/state'),
+    retry: false,
+    refetchInterval: 1000
+  })
+  const data = query.data
+  const [busy, setBusy] = useState(false)
+  const send = async (path, body) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await ctx.rest(path, { method: 'POST', body })
+    } catch {
+      host.notify({ kind: 'error', message: 'Hermes did not take this click. Try again.' })
+    }
+    await query.refetch()
+    setBusy(false)
+  }
+  const running = data?.state === 'running'
+  const again = running || !data ? null : data.state
+  return jsxs('div', {
+    className: 'mx-auto flex h-full w-full max-w-2xl flex-col gap-4 overflow-y-auto p-6',
+    children: [
+      jsx('h2', { className: 'text-lg font-medium', children: 'Shinjuku private AI' }),
+      !data && jsx('p', { className: quiet, children: query.error ? 'This page cannot reach the plugin in Hermes yet. Wait a minute.' : 'Loading…' }),
+      data && data.state !== 'idle' && jsx('ol', {
+        className: 'flex flex-col gap-1 text-sm',
+        children: data.steps.map((step, at) => {
+          const past = data.state === 'done' || at < data.step
+          const here = data.state !== 'done' && at === data.step
+          return jsx('li', {
+            className: here ? 'font-medium' : 'text-muted-foreground',
+            children: `${past ? '✓' : at + 1 + '.'} ${step}`
+          }, step)
         })
+      }),
+      running && data.say && row(!data.form && !data.money && jsx(Loader, { className: 'size-4' }, 'wait'), jsx('p', { className: 'text-sm', children: data.say }, 'say')),
+      running && data.form && jsx(Question, { form: data.form, send }, data.form.id),
+      running && data.money && !data.form && jsx(Money, { money: data.money, send }),
+      running && data.detail && jsx('p', { className: quiet, children: data.detail }),
+      again === 'idle' && jsx(Welcome, { data, send }),
+      again === 'stopped' && jsxs('div', {
+        className: box,
+        children: [
+          jsx('p', { className: 'text-sm', children: data.say }),
+          row(jsx(Button, { onClick: () => send('/home', {}), children: 'Back' }, 'back'))
+        ]
+      }),
+      again === 'done' && jsxs('div', {
+        className: box,
+        children: [
+          jsx('p', { className: 'font-medium', children: data.say }),
+          row(jsx(Button, { onClick: () => { void send('/home', {}); host.navigate('/') }, children: 'Start a chat' }, 'chat'))
+        ]
       })
     ]
   })
+}
+
+function Scoped({ ctx }) {
+  const scope = JSON.stringify([useValue(host.state.connectionId), useValue(host.state.profile)])
+  return jsx(Page, { ctx, scope }, scope)
 }
 
 // Once, right after the install, the page opens by itself, so the user sees what to do next. The app can load this
@@ -72,7 +212,7 @@ function openAfterInstall(ctx) {
       stayed = STAY
     }
     if (stayed >= STAY || Date.now() - start > 60_000) {
-      ctx.storage.set('opened-3', true)
+      ctx.storage.set('opened', true)
       stop()
     }
   }, 1000)
@@ -82,9 +222,9 @@ export default {
   id: ID,
   name: 'Shinjuku private AI',
   register(ctx) {
-    ctx.register({ id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(Page, { ctx }) })
+    ctx.register({ id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(Scoped, { ctx }) })
     ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PATH, label: 'Shinjuku private AI', codicon: 'lock' } })
-    if (!ctx.storage.get('opened-3', false)) {
+    if (!ctx.storage.get('opened', false)) {
       openAfterInstall(ctx)
     }
   }
