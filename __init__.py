@@ -16,7 +16,6 @@ import os
 import re
 import secrets
 import shutil
-import sys
 import textwrap
 import threading
 import time
@@ -56,10 +55,7 @@ START_STEP = "type shinjuku in a terminal and press i; if it asks to start the p
 # user did not have ("command not found"), so the first line says where the wallet comes from.
 WALLET_STEP = (
     "You need the Shinjuku wallet on this computer first. No wallet yet? Press Enter here and follow these steps:\n"
-    "  1. Install it. "
-    + ("In Windows PowerShell, type: irm https://shinjukustaition.com/install.ps1 | iex\n" if sys.platform == "win32"
-       else "In a terminal, type: curl -fsSL https://shinjukustaition.com/install.sh | sh\n")
-    + "     Its page: https://shinjukustaition.com/wallet\n"
+    "  1. Install it: open https://shinjukustaition.com/wallet and copy the line for your system into a terminal.\n"
     "  2. In a new terminal, type shinjuku. Press a to add some USDC, then i to start your private AI and see its key.\n"
     "  3. Run hermes model again, choose Shinjuku private AI and paste the key.")
 
