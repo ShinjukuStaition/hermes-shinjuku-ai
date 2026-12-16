@@ -5,6 +5,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ID = 'shinjuku-ai'
 const PATH = '/shinjuku-ai'
 const MARKET = '/capabilities'
+const STAY = 5
 const mb = bytes => `${(bytes / 1e6).toFixed(1)} MB`
 
 function Page({ ctx }) {
@@ -52,20 +53,26 @@ function Page({ ctx }) {
   })
 }
 
-// Once, right after the install, the page opens by itself, so the user sees what to do next. The app's install dialog
-// goes to the plugin list when it ends, which can be after this page opened: then the page opens one more time.
+// Once, right after the install, the page opens by itself, so the user sees what to do next. The app can load this
+// file again during an install, and its install dialog goes to the plugin list when it ends. So the page counts as
+// opened only after it stayed on the screen for a few seconds, or after the user went to another page.
 function openAfterInstall(ctx) {
-  let tries = 0
+  const start = Date.now()
   let opened = false
+  let stayed = 0
   const stop = ctx.setInterval(() => {
     const here = window.location.hash.replace(/^#/, '')
-    if (!opened || here.startsWith(MARKET)) {
-      host.navigate(PATH)
-      if (opened) {
-        stop()
-      }
+    if (here.startsWith(PATH)) {
+      stayed += 1
+    } else if (!opened || here.startsWith(MARKET)) {
+      stayed = 0
       opened = true
-    } else if (++tries > 15 || !here.startsWith(PATH)) {
+      host.navigate(PATH)
+    } else {
+      stayed = STAY
+    }
+    if (stayed >= STAY || Date.now() - start > 60_000) {
+      ctx.storage.set('opened-3', true)
       stop()
     }
   }, 1000)
@@ -77,8 +84,7 @@ export default {
   register(ctx) {
     ctx.register({ id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(Page, { ctx }) })
     ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PATH, label: 'Shinjuku private AI', codicon: 'lock' } })
-    if (!ctx.storage.get('opened-2', false)) {
-      ctx.storage.set('opened-2', true)
+    if (!ctx.storage.get('opened-3', false)) {
       openAfterInstall(ctx)
     }
   }

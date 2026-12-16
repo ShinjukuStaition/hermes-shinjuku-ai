@@ -22,6 +22,8 @@ WALLET = {
     "url": "https://shinjukustaition.com/wallet/b498351e/shinjuku-wallet.mjs",
     "sha256": "b498351e596ad1cc17d11e55802d5e5646a1292a127362464c818d947be9d035",
 }
+# Cloudflare refuses the default name of Python's client with 403.
+REQUEST = urllib.request.Request(WALLET["url"], headers={"User-Agent": "shinjuku-ai"})
 MAX_BYTES = 64 * 1024 * 1024
 _lock = threading.Lock()
 _job: dict = {"state": "idle", "done": 0, "total": 0, "error": ""}
@@ -30,7 +32,7 @@ _job: dict = {"state": "idle", "done": 0, "total": 0, "error": ""}
 def _download() -> None:
     digest, done = hashlib.sha256(), 0
     try:
-        with urllib.request.urlopen(WALLET["url"], timeout=60) as response, tempfile.TemporaryFile() as kept:
+        with urllib.request.urlopen(REQUEST, timeout=60) as response, tempfile.TemporaryFile() as kept:
             _job["total"] = int(response.headers.get("Content-Length") or 0)
             while chunk := response.read(256 * 1024):
                 done += len(chunk)
