@@ -76,7 +76,7 @@ function Question({ form, send }) {
   })
 }
 
-function Money({ money, send }) {
+function Money({ money }) {
   return jsxs('div', {
     className: box,
     children: [
@@ -84,8 +84,7 @@ function Money({ money, send }) {
       row(
         jsx('code', { className: 'break-all text-sm select-all', children: money.address }, 'address'),
         jsx(CopyButton, { text: money.address, label: 'Copy the address' }, 'copy')
-      ),
-      row(jsx(Button, { variant: 'outline', onClick: () => send('/later', {}), children: 'I will add money later' }, 'later'))
+      )
     ]
   })
 }
@@ -167,8 +166,11 @@ function Page({ ctx, scope }) {
       }),
       running && data.say && !data.form && row(!data.money && jsx(Loader, { className: 'size-4' }, 'wait'), jsx('p', { className: 'text-sm', children: data.say }, 'say')),
       running && data.form && jsx(Question, { form: data.form, send }, data.form.id),
-      running && data.money && !data.form && jsx(Money, { money: data.money, send }),
+      running && data.money && !data.form && jsx(Money, { money: data.money }),
       running && data.detail && jsx('p', { className: quiet, children: data.detail }),
+      running && !data.form && data.step === data.steps.length - 1 && row(
+        jsx(Button, { variant: 'outline', onClick: () => send('/later', {}), children: 'I will add money later' }, 'later')
+      ),
       again === 'idle' && jsx(Welcome, { data, send }),
       again === 'stopped' && jsxs('div', {
         className: box,

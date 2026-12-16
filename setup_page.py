@@ -427,17 +427,19 @@ class Setup:
         self._show(step=MONEY, say="Getting an address for your money…", detail="")
         before = _usdc_atoms(wallet.call("wallet_balance"))
         answer = self._call(wallet, "wallet_add_funds")
-        while answer.get("ok") and not answer.get("address") and answer.get("requestId") and not self._later.wait(5):
+        until = time.monotonic() + QUESTION_SECONDS
+        while (answer.get("ok") and not answer.get("depositAddress") and answer.get("requestId") and time.monotonic() < until
+               and not self._later.wait(5)):
             self._show(say=str(answer.get("say") or ""))
             answer = wallet.call("wallet_add_funds", {"request_id": answer["requestId"]})
         if self._later.is_set():
             return
         if answer.get("error") == "backup_needed":
             raise Stop("Your wallet gives an address for money after its backup. Your setup is kept: press Back, then Add money, when you are ready.")
-        if not answer.get("address"):
+        if not answer.get("depositAddress"):
             raise Stop(str(answer.get("say") or "The wallet gave no address. Try again."))
         self._show(say=f"Send about {START_USDC} USDC on Solana to this address, from any wallet or exchange. It pays for your answers.",
-                   money={"address": answer["address"], "picture": answer.get("picture")})
+                   money={"address": answer["depositAddress"], "picture": answer.get("picture")})
         until = time.monotonic() + MONEY_SECONDS
         while not self._later.wait(10):
             if time.monotonic() > until:
