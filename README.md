@@ -16,7 +16,7 @@ For Linux and Windows, with Hermes Agent 0.23.6 or newer. This plugin's setup ru
 
 On Linux, Hermes has no app to download. Install Hermes, then type `hermes desktop`: it builds the app and opens it. On Ubuntu, type `sudo apt install build-essential` first; without it, the build stops with "not found: make". At the end, the build asks for your computer's password: that is Hermes's own step for its app window. We tested this page on Windows 11 and on Ubuntu 24.04.
 
-1. Open **Hermes Market** in the app's side menu, search for `shinjuku`, and install **shinjuku-ai**.
+1. Open **Hermes Market** in the app's side menu, search for `shinjuku`, and install **shinjuku-ai**. Hermes's plugin list holds version 1.0.2 of this plugin today, for Linux only, which asks you for a key. On Windows, or for the newest version (1.2.0, no key to type), install it in a terminal by its repository name: `hermes plugins install ShinjukuStaition/hermes-shinjuku-ai`. Hermes then shows "custom (unreviewed) source"; that is normal for this line.
 2. The page **Shinjuku private AI** opens by itself. It also stays in the side menu. Press **Set up for me**. The wallet installs and starts.
 3. Answer the wallet's questions on the page: Tor (on is the default), optional spending limits, and your own wallet address (optional).
 4. The page asks **"Allow Hermes to use your private AI?"**. Press **Yes, allow**.
@@ -35,6 +35,8 @@ If you installed the plugin in a terminal, or updated it from an older version, 
 hermes plugins install shinjuku-ai
 hermes model
 ```
+
+Hermes's plugin list still holds version 1.0.2 of this plugin, for Linux only, which asks you for a key. On Windows, or for the newest version (1.2.0, no key to type), install it by its repository name: `hermes plugins install ShinjukuStaition/hermes-shinjuku-ai`. Hermes then shows "custom (unreviewed) source"; that is normal for this line.
 
 In `hermes model`, choose **Shinjuku private AI** (on Windows, type its number). When this computer has no Shinjuku wallet, or one that is too old, the step asks before it installs or updates it. Then the wallet asks its own questions in the same window: its setup, and "Allow Hermes to use your private AI?". Then you pick a model, and the step asks about outside tools and free chat titles. Last, Hermes asks for the reasoning effort: press Enter to keep it. The wallet's setup offers to add money. To add it later, type `shinjuku` and press `a`. Then type `hermes`.
 
