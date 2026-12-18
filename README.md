@@ -150,3 +150,5 @@ hermes plugins remove shinjuku-ai
 ```
 
 This leaves the wallet, your USDC, the wallet's yes for Hermes and the key in Hermes's `.env` file. To end the yes, type `shinjuku infer allow --app hermes --remove`. To remove the wallet's program, type `shinjuku uninstall`: it asks first, and it keeps your wallet folder with your keys and your money. What the setup wrote in `config.yaml` stays too: pick another model with `hermes model`, take the tools you want back out of `agent.disabled_toolsets`, and set `auxiliary.title_generation.model_upgrade_enabled` back to `true` for model titles (before you remove the plugin, `hermes model` does this when you answer no to "Keep the free chat titles made from your first words?"). To stop the wallet's address, type `shinjuku`, press `i`, type `s`, press Enter, and answer `y` to "Stop your private AI address?".
+
+On Windows, Hermes's own uninstall (`hermes uninstall`) can stop with "Uninstall did not finish" and leave Hermes's folder `%LOCALAPPDATA%\hermes` (about 3 GB). Close Hermes, then delete that folder yourself.
