@@ -17,7 +17,6 @@ from providers.base import ProviderProfile
 
 logger = logging.getLogger(__name__)
 
-# Set by the lead before release.
 BASE_URL = "https://pay.shinjukustaition.com/api/x402/ai/key/v1"
 KEY_PAGE = "https://shinjukustaition.com/ai-key"
 KEY_NAME = "SHINJUKU_API_KEY"
