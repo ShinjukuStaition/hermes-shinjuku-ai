@@ -64,8 +64,37 @@ def _usd(value: Any) -> str | None:
     return f"{text} USDC"
 
 
+# Hermes's side tasks (titles, summaries) need a model of this provider; the list changes, so it is read live and kept
+# in memory for AUX_KEEP_S (no file). A model whose id names "flash" is the cheap tier; else the first one listed.
+AUX_KEEP_S = 600.0
+AUX_TIMEOUT_S = 5.0
+_aux_lock = threading.Lock()
+_aux_cache: dict[str, Any] = {"model": "", "at": 0.0}
+
+
+def _aux_model() -> str:
+    now = time.monotonic()
+    with _aux_lock:
+        if _aux_cache["model"] and now - _aux_cache["at"] < AUX_KEEP_S:
+            return _aux_cache["model"]
+    try:
+        import httpx
+
+        response = httpx.get(f"{BASE_URL}/models", timeout=AUX_TIMEOUT_S, follow_redirects=False)
+        ids = [str(row.get("id")) for row in response.json().get("data", []) if isinstance(row, dict) and row.get("id")]
+    except Exception:  # never raises (the hook's contract): Hermes falls back to its own default
+        return ""
+    choice = next((model for model in ids if "flash" in model), ids[0] if ids else "")
+    with _aux_lock:
+        _aux_cache.update(model=choice, at=now)
+    return choice
+
+
 class ShinjukuProfile(ProviderProfile):
     """Shinjuku's server, reached with the user's own key."""
+
+    def resolve_aux_model(self, *, vision: bool = False) -> str:
+        return "" if vision else _aux_model()
 
     def missing_credentials_hint(self) -> str | None:
         return NO_KEY
