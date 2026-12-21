@@ -1,6 +1,6 @@
 name: shinjuku-ai
 kind: model-provider
-version: 2.0.0
+version: 2.0.1
 description: Shinjuku private AI - private models paid in USDC; sends your requests and your key to Shinjuku's server
 author: Shinjuku Staition
 license: MIT

@@ -4,11 +4,16 @@ Registers the provider ``shinjuku``. Hermes sends each chat request, with your k
 to Shinjuku's server (BASE_URL). You get the key and add USDC at https://shinjukustaition.com/ai-key; each answer is
 paid in USDC from that key's balance. The plugin installs, downloads and starts nothing, and reads or writes no file:
 Hermes asks for SHINJUKU_API_KEY and keeps it. The model list is read from {BASE_URL}/models and kept in memory only.
+
+A key of a Shinjuku wallet on this computer (version 1.x of this plugin used one) keeps working as before: Hermes then
+sends to the wallet's private AI address on this computer (WALLET_URL), never through a proxy, and the wallet pays.
 """
 from __future__ import annotations
 
 import logging
+import os
 import threading
+import urllib.request
 import time
 from typing import Any
 
@@ -22,6 +27,18 @@ KEY_PAGE = "https://shinjukustaition.com/ai-key"
 KEY_NAME = "SHINJUKU_API_KEY"
 NAMES = ("shinjuku", "shinjuku-ai")
 BALANCE_TIMEOUT_S = 8.0
+# A key from the key page; any other key is a key of a Shinjuku wallet on this computer (48 hex, the wallet's own form).
+ACCOUNT_KEY_PREFIX = "sk-shinjuku-"
+# The wallet's private AI address on this computer, as version 1.0.2 of this plugin used it.
+WALLET_URL = "http://127.0.0.1:11402/chat/v1"
+PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy")
+PROXY_WORDS = ("Nothing was sent and nothing was paid: a proxy setting (HTTP_PROXY, HTTPS_PROXY or ALL_PROXY) would carry your "
+               "wallet's key and your words out of this computer. Set NO_PROXY=127.0.0.1 (and no_proxy, if you use it), then "
+               "start Hermes again.")
+WALLET_DOWN = ("Your Shinjuku wallet is not answering.",
+               "To start its private AI address, type shinjuku in a terminal and press i;",
+               "if it asks to start the private AI address, answer y.",
+               "Hermes tries again by itself; Ctrl+C stops these tries.")
 
 NO_KEY = f"Add your Shinjuku key: get one and add USDC at {KEY_PAGE}, then paste it when Hermes asks for {KEY_NAME}."
 BAD_KEY = (f"Shinjuku did not accept your key. Get a key at {KEY_PAGE} and paste it when Hermes asks for {KEY_NAME}.",)
@@ -38,6 +55,39 @@ _hint_shown: dict[tuple[str, ...], float] = {}
 
 def _ours(base_url: Any) -> bool:
     return isinstance(base_url, str) and base_url.strip().rstrip("/") == BASE_URL
+
+
+def _wallet(base_url: Any) -> bool:
+    return isinstance(base_url, str) and base_url.strip().rstrip("/") == WALLET_URL
+
+
+def _account_key(key: Any) -> bool:
+    return isinstance(key, str) and key.strip().startswith(ACCOUNT_KEY_PREFIX)
+
+
+def _configured_key() -> str | None:
+    """SHINJUKU_API_KEY of the active profile, read the way Hermes reads it (None when it cannot be read)."""
+    try:
+        from agent.secret_scope import get_secret
+
+        value = get_secret(KEY_NAME)
+        return value if isinstance(value, str) and value.strip() else None
+    except Exception:  # noqa: BLE001 - then the caller treats the key as unknown
+        return os.environ.get(KEY_NAME)
+
+
+def _proxy_in_the_way() -> bool:
+    """True unless every way Hermes and Python read the proxy settings leaves 127.0.0.1 out (the 1.0.2 rule)."""
+    found = {name: value for name, value in os.environ.items() if name.lower() in PROXY_NAMES + ("no_proxy",)}
+    system = urllib.request.getproxies()
+    if not any(value for name, value in found.items() if name.lower() in PROXY_NAMES) \
+            and not any(system.get(kind) for kind in ("http", "https", "all")):
+        return False
+    lists = [value for name, value in found.items() if name.lower() == "no_proxy"]
+    if system.get("no") is not None:
+        lists.append(system["no"])
+    return not ("NO_PROXY" in found or "no_proxy" in found) or not all(
+        value.strip() == "*" or "127.0.0.1" in [one.strip() for one in value.split(",")] for value in lists)
 
 
 def _classify(error: Any, *, status_code: int | None = None, error_code: Any = None, message: Any = None,
@@ -93,16 +143,33 @@ class ShinjukuProfile(ProviderProfile):
     """Shinjuku's server, reached with the user's own key."""
 
     def resolve_aux_model(self, *, vision: bool = False) -> str:
-        return "" if vision else _aux_model()
+        # A wallet key: the wallet lists its own models; Hermes's default side-task model is used.
+        return "" if vision or not _account_key(_configured_key()) else _aux_model()
+
+    def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
+        """A wallet key goes to the wallet on this computer (as version 1.0.2); a proxy that would carry it away refuses
+        before anything is sent (the 1.0.2 rule). A key-page key keeps BASE_URL."""
+        if _account_key(api_key):
+            return None
+        if _proxy_in_the_way():
+            from hermes_cli.auth_constants import AuthError
+
+            raise AuthError(PROXY_WORDS, provider="shinjuku", code="key_would_leave_this_computer")
+        return WALLET_URL
 
     def missing_credentials_hint(self) -> str | None:
         return NO_KEY
 
     def request_rejection_hint(self, *, status_code: int | None, base_url: str) -> tuple[str, ...]:
-        # Hermes asks every provider about every endpoint: answer only for ours.
-        if not _ours(base_url):
+        # Hermes asks every provider about every endpoint: answer only for ours and the wallet's.
+        if _wallet(base_url):
+            # The wallet's own refusals carry their own words; only "nothing answered" needs ours.
+            if status_code is not None:
+                return ()
+            lines = WALLET_DOWN
+        elif not _ours(base_url):
             return ()
-        if status_code == 401:
+        elif status_code == 401:
             lines = BAD_KEY
         elif status_code == 402:
             lines = LOW_BALANCE
@@ -123,8 +190,9 @@ class ShinjukuProfile(ProviderProfile):
         return {"fetch_mode": "on_demand"}
 
     def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | None = None) -> Any | None:
-        """The /usage block: the key's balance from GET {BASE_URL}/balance. Only on an explicit /usage read."""
-        if not api_key or not isinstance(api_key, str):
+        """The /usage block: the key's balance from GET {BASE_URL}/balance. Only on an explicit /usage read; none for a
+        wallet key (the wallet shows its own balance: type shinjuku in a terminal)."""
+        if not _account_key(api_key):
             return None
         from datetime import datetime, timezone
 
