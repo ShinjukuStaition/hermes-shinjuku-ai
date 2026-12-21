@@ -35,13 +35,9 @@ WALLET_DOWN = ("Your Shinjuku wallet is not answering.",
                "To start its private AI address, type shinjuku in a terminal and press i;",
                "if it asks to start the private AI address, answer y.",
                "Hermes tries again by itself; Ctrl+C stops these tries.")
-# A key-page key sent to the wallet's address (a 1.x install left that address in Hermes's settings).
-WALLET_KEY = ("Your Shinjuku wallet on this computer did not accept this key.",
-              "If it is a key from the key page (it starts with sk-shinjuku-), send it to Shinjuku's server:",
-              "hermes config set model.base_url https://pay.shinjukustaition.com/api/x402/ai/key/v1")
+
 
 NO_KEY = f"Add your Shinjuku key: get one and add USDC at {KEY_PAGE}, then paste it when Hermes asks for {KEY_NAME}."
-BAD_KEY = (f"Shinjuku did not accept your key. Get a key at {KEY_PAGE} and paste it when Hermes asks for {KEY_NAME}.",)
 LOW_BALANCE = (f"Your Shinjuku balance is too low for this question; nothing was charged. Add USDC at {KEY_PAGE}.",)
 BUSY = ("The Shinjuku AI server is busy. Try again in a few seconds.",)
 DOWN = ("The Shinjuku AI server did not answer. Try again in a minute. Your balance pays only for work the AI service did.",)
@@ -151,18 +147,14 @@ class ShinjukuProfile(ProviderProfile):
     def request_rejection_hint(self, *, status_code: int | None, base_url: str) -> tuple[str, ...]:
         # Hermes asks every provider about every endpoint: answer only for ours and the wallet's.
         if _wallet(base_url):
-            # The wallet's own refusals carry their own words; ours add the way out for a key-page key (401) and the
-            # start step when nothing answered.
-            if status_code == 401:
-                lines = WALLET_KEY
-            elif status_code is None:
-                lines = WALLET_DOWN
-            else:
+            # The wallet's own refusals carry their own words; only "nothing answered" needs ours (as in 1.0.2).
+            if status_code is not None:
                 return ()
+            lines = WALLET_DOWN
         elif not _ours(base_url):
             return ()
-        elif status_code == 401:
-            lines = BAD_KEY
+        # A 401 never reaches this hook (Hermes 1.0.8 ends an auth refusal in agent/turn_recovery.py first); the server's
+        # own 401 words name the key page.
         elif status_code == 402:
             lines = LOW_BALANCE
         elif status_code == 429:
