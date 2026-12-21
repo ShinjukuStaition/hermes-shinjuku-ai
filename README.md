@@ -18,7 +18,7 @@ This plugin is a model provider, like other provider plugins in Hermes's list. I
 4. Paste your key when Hermes asks for `SHINJUKU_API_KEY`.
 5. Type `hermes model` (or open the model list in the app) and choose **Shinjuku private AI**, then a model.
 
-**Coming from version 1.x?** Version 1.x used a Shinjuku wallet on your computer and saved its local address (`127.0.0.1`) in Hermes's settings. Run `hermes model` and choose **Shinjuku private AI** again, so Hermes uses the new address. Your old key does not work here: get a new key at the page above. Your wallet and its money stay as they are.
+**Coming from version 1.x?** Your setup keeps working. Version 1.x saved the address of your Shinjuku wallet on this computer (`http://127.0.0.1:11402/chat/v1`) in Hermes's settings. With that address and your wallet's key, Hermes keeps sending to your wallet, and your wallet pays as before. To move to a key from the page above: run `hermes model`, choose **Shinjuku private AI**, press `R` and paste the new key, then at **Base URL** type `https://pay.shinjukustaition.com/api/x402/ai/key/v1`. Your wallet and its money stay as they are.
 
 ## Use
 
@@ -37,6 +37,7 @@ Each answer costs what the AI service Lyber charges for it, less 20%. Shinjuku a
 - **Your requests and your key.** Hermes sends your prompts, tool definitions, tool results and `SHINJUKU_API_KEY` to Shinjuku's server at `https://pay.shinjukustaition.com`. That host is not behind Cloudflare.
 - **The AI service.** Shinjuku's server sends each request, without your key, to the AI service Lyber, which answers it. Shinjuku's server and Lyber read each question while they answer it; this is not end-to-end encryption. Shinjuku's server writes no question and no answer to disk. It keeps an answer in memory for up to 10 minutes, so that a request Hermes sends again after a lost connection gets the same answer and is not charged twice.
 - **Your key links your questions.** Every question with one key is paid from one balance, so Shinjuku's server can tell that those questions come from the same key. **New key** starts a new, unlinked history from then on.
+- **A wallet key from version 1.x.** A key of a Shinjuku wallet on this computer (48 letters and digits) goes to the wallet's address on this computer (`127.0.0.1`), as in version 1.x; the wallet pays from its own balance. If Hermes's settings lose that address (for example after you choose another provider and then Shinjuku again), Hermes sends that key to Shinjuku's server, which refuses it and charges nothing. To go back to your wallet, run `hermes model`, choose **Shinjuku private AI**, and at **Base URL** type `http://127.0.0.1:11402/chat/v1`.
 - **Your IP address.** Shinjuku's server sees the IP address of your computer. It keeps no log of it. A way to use this provider over Tor is not offered yet.
 - **Your top-up.** A top-up from a normal wallet shows on the Solana network as a payment to a Shinjuku address. Shinjuku's server deletes the link between that address and your key about an hour after the address can no longer receive a deposit; an address that still waits for a payment keeps the link until it closes.
 - **Your balance.** Shinjuku holds your prepaid balance. It is not in a wallet of your own. An unused balance is not paid back yet: add only what you plan to use.
