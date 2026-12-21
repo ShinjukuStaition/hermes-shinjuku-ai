@@ -28,6 +28,8 @@ Ask as usual. To see your balance, type `/usage`. When the balance is too low fo
 
 To start a new history, use **New key** on the key page: it moves the whole balance to a new key, and the old key stops working. Shinjuku's server sees that move.
 
+If Shinjuku's server does not answer at all, Hermes shows no message and does not stop by itself (in a test with Hermes 1.0.8 it still waited after 30 minutes). Press Ctrl+C to stop, then ask again later. Nothing is charged for a question that did not reach the server.
+
 ## Price
 
 Each answer costs what the AI service Lyber charges for it, less 20%. Shinjuku adds a fee per answer, which is 0 USDC today; the model list on Shinjuku's server names the fee in force (`fee_atomic`). Before a question runs, its most possible cost (the whole answer length) is held from your balance; after the answer, only what it used is taken and the rest is free again. If the answer is lost on the way (a timeout), the hold stays until Shinjuku's server can read what the AI service did, then only that is taken. `GET /models` on Shinjuku's server lists each model's rates.
