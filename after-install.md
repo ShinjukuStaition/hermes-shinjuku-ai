@@ -1,5 +1,3 @@
-In the Hermes app: open **Hermes Market** → **Installed**, turn on **shinjuku-ai** (Shinjuku private AI), and press **Set up for me** on its page.
+Get your Shinjuku key at https://shinjukustaition.com/ai-key and add USDC to it there. Paste the key when Hermes asks for **SHINJUKU_API_KEY**. Then type `hermes model` (or open the model list in the Hermes app) and choose **Shinjuku private AI**.
 
-In a terminal: type `hermes model` and choose **Shinjuku private AI**.
-
-Both install the Shinjuku wallet after your yes, and you need no key. Then add some USDC: it pays for each answer.
+Each answer is paid in USDC from your key's balance. Your key and your requests go to Shinjuku's server: see "What is sent and who sees it" in the README.

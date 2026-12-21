@@ -1,7 +1,0 @@
-{
-  "name": "shinjuku-ai",
-  "label": "Shinjuku private AI",
-  "description": "Set up the Shinjuku wallet for private AI in Hermes.",
-  "version": "1.2.0",
-  "api": "plugin_api.py"
-}

@@ -1,11 +1,12 @@
 name: shinjuku-ai
 kind: model-provider
-version: 1.2.0
-description: Shinjuku private AI - private models, paid in USDC by your own Shinjuku wallet on this computer
+version: 2.0.0
+description: Shinjuku private AI - private models paid in USDC; sends your requests and your key to Shinjuku's server
 author: Shinjuku Staition
 license: MIT
-requires_hermes: ">=0.23.6"
-optional_env:
+requires_hermes: ">=1.0.8"
+requires_env:
   - name: SHINJUKU_API_KEY
-    description: "Leave this empty: the setup makes this key and your Shinjuku wallet allows it"
+    description: "Your Shinjuku key (get one and add USDC at the link below)"
+    url: https://shinjukustaition.com/ai-key
     secret: true
