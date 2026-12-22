@@ -2,7 +2,7 @@
 
 Private AI models in Hermes, paid per answer in USDC from a prepaid balance: no account, no email and no card. USDC is a digital dollar: 1 USDC is worth about 1 US dollar.
 
-This plugin is a model provider, like other provider plugins in Hermes's list. It installs, downloads and starts nothing, and it reads or writes no file. Hermes asks you for your key and keeps it in the `.env` file of your Hermes profile.
+This plugin is a model provider, like other provider plugins in Hermes's list. It installs and starts no program and downloads no code; it reads data only: the model list, the price list and your balance from Shinjuku's server, or, with a wallet key from version 1.x, the model list from that wallet on this computer. It saves nothing itself: it asks Hermes's own functions to save your key (in the `.env` file of your Hermes profile) and the model you choose (in Hermes's settings).
 
 ## Install
 
@@ -11,12 +11,12 @@ This plugin is a model provider, like other provider plugins in Hermes's list. I
 3. Install the plugin:
 
    ```bash
-   hermes plugins install shinjuku-ai
+   hermes plugins install ShinjukuStaition/hermes-shinjuku-ai
    ```
 
-   In the Hermes app: open **Hermes Market**, search for `shinjuku`, and install **shinjuku-ai**.
+   In Hermes Cloud: open your agent, then **Hermes Market** > **+**, paste `https://github.com/ShinjukuStaition/hermes-shinjuku-ai` in **Repository**, tap **Review repository**, then **Install**. Hermes marks this address **Unverified** because it is not the copy that Hermes's catalog reviewed. When Hermes's catalog lists this version, `hermes plugins install shinjuku-ai` (or the catalog's **shinjuku-ai** card in Hermes Market) installs the reviewed copy instead.
 4. Paste your key when Hermes asks for `SHINJUKU_API_KEY`.
-5. Type `hermes model` (or open the model list in the app) and choose **Shinjuku private AI**. In a terminal, Shinjuku's step asks about your key (Enter keeps it; R pastes a new one, which stays hidden), then lists the models, each with its plain name and an estimated price for a plain question (for example `deepseek-v4.1-flash-… · DeepSeek V4.1 Flash · about 0.0032 USDC a plain question, fee extra`). The estimate assumes about 12,000 tokens sent (Hermes's tool list) and 300 in the answer, without Shinjuku's fee per answer; a question that uses tools costs more. If the price list does not load, the list shows names only. If your Hermes version has no model list for plugins, the step says so in one line; then paste your key with `hermes setup`.
+5. Type `hermes model` (or open the model list in the app) and choose **Shinjuku private AI**. In a terminal, Shinjuku's step asks about your key (Enter keeps it; R pastes a new one, which stays hidden), then lists the models, each with its plain name and, for a key from the key page, an estimated price for a plain question when Shinjuku's price list has that model (for example `deepseek-v4.1-flash-… · DeepSeek V4.1 Flash · about 0.0032 USDC a plain question, fee extra`). The estimate assumes about 12,000 tokens sent (Hermes's tool list) and 300 in the answer, without Shinjuku's fee per answer; a question that uses tools costs more. If the price list does not load, the list shows names only; a wallet key from version 1.x gets names only. If your Hermes version has no model list for plugins, the step says so in one line; then paste your key with `hermes setup`.
 
 **Coming from version 1.x?** Your setup keeps working. Version 1.x saved the address of your Shinjuku wallet on this computer (`http://127.0.0.1:11402/chat/v1`) in Hermes's settings. With that address and your wallet's key, Hermes keeps sending to your wallet, and your wallet pays as before. To move to a key from the page above: run `hermes model`, choose **Shinjuku private AI**, press `R` and paste the new key: the step saves Shinjuku's address itself. Your wallet and its money stay as they are.
 
@@ -38,13 +38,14 @@ Each answer costs what the AI service Lyber charges for it, less 20%. Shinjuku a
 - **The AI service.** Shinjuku's server sends each request, without your key, to the AI service Lyber, which answers it. Shinjuku's server and Lyber read each question while they answer it; this is not end-to-end encryption. Shinjuku's server writes no question and no answer to disk. It keeps an answer in memory for up to 10 minutes, so that a request Hermes sends again after a lost connection gets the same answer and is not charged twice.
 - **Your key links your questions.** Every question with one key is paid from one balance, so Shinjuku's server can tell that those questions come from the same key. **New key** does not hide that link: Shinjuku's server keeps a record that the old key moved to the new key.
 - **A wallet key from version 1.x.** A key of a Shinjuku wallet on this computer (48 letters and digits) goes to the wallet's address on this computer (`127.0.0.1`), as in version 1.x; the wallet pays from its own balance. If Hermes's settings lose that address (for example after you choose another provider and then Shinjuku again), Hermes sends that key to Shinjuku's server, which refuses it and charges nothing. To go back to your wallet, run `hermes model`, choose **Shinjuku private AI**, and press Enter at the key question: a wallet key gets your wallet's address again.
-- **Your IP address.** Shinjuku's server sees the IP address of your computer. It keeps no log of it. A way to use this provider over Tor is not offered yet.
+- **Your IP address.** Shinjuku's server sees the IP address that each request comes from: your computer's, or, when Hermes runs in Hermes Cloud, the address of that Hermes Cloud server. It keeps no log of it. A way to use this provider over Tor is not offered yet.
 - **Your top-up.** A top-up from a normal wallet shows on the Solana network as a payment to a Shinjuku address. Shinjuku's server deletes the link between that address and your key about an hour after the address can no longer receive a deposit; an address that still waits for a payment keeps the link until it closes.
 - **Your balance.** Shinjuku holds your prepaid balance. It is not in a wallet of your own. An unused balance is not paid back yet: add only what you plan to use.
-- **The model list.** Hermes reads the model list from Shinjuku's server with your key. The plugin reads it too, without your key, to pick a model for Hermes's side tasks (chat titles), and keeps it in memory only. In a terminal, `hermes model` also reads Shinjuku's public price list (`https://pay.shinjukustaition.com/api/x402/ai/v1/models`, without your key) to show each model's price.
-- **Your key on this computer.** Hermes keeps `SHINJUKU_API_KEY` in its own settings file (`.env` of your Hermes profile). A key you paste in `hermes model` is saved there by Hermes's own save; the plugin keeps no other copy.
+- **The model list.** Hermes reads the model list from Shinjuku's server with your key, and so does Shinjuku's step in `hermes model` (with a wallet key from version 1.x, it reads that wallet's list on this computer). The plugin also reads it without your key, to pick a model for Hermes's side tasks (chat titles), and keeps it in memory only. In a terminal, `hermes model` also reads Shinjuku's public price list (`https://pay.shinjukustaition.com/api/x402/ai/v1/models`, without your key) to show each model's price.
+- **Your key on this computer.** Hermes keeps `SHINJUKU_API_KEY` in its own settings file (`.env` of your Hermes profile). A key you paste in `hermes model` is saved there by Hermes's own save, and the model you choose is saved in Hermes's `config.yaml` by Hermes's own save. The plugin keeps no other copy. It reads a saved key only through Hermes; in `hermes model` it asks you for a new key in the terminal, has Hermes save it, and then reads it back through Hermes.
+- **With nobody at the terminal.** Shinjuku's step in `hermes model` asks for your key only in a terminal. Without one it asks nothing, changes nothing and says so. Hermes runs that step only in `hermes model`, never in a chat, a scheduled job or the messaging gateway.
 - **Other Hermes features** do not go through this provider: web search, page reads, browser tools and terminal commands go to their own services, which see your words or links and your IP address.
-- **No telemetry.** The plugin sends nothing else and reports no usage.
+- **No telemetry.** The plugin has no telemetry and reports no usage. Its own requests (the model list, the price list, the balance) carry Hermes's usual `User-Agent`.
 
 ## Uninstall
 

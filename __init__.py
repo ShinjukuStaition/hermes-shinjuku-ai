@@ -2,9 +2,11 @@
 
 Registers the provider ``shinjuku``. Hermes sends each chat request, with your key as ``Authorization: Bearer <key>``,
 to Shinjuku's server (BASE_URL). You get the key and add USDC at https://shinjukustaition.com/ai-key; each answer is
-paid in USDC from that key's balance. The plugin installs, downloads and starts nothing. Hermes asks for SHINJUKU_API_KEY
-at install and keeps it; in a terminal `hermes model` a pasted key is saved the same way (Hermes's save_env_value). The
-model list is read from {BASE_URL}/models, the prices from Shinjuku's public price list; both are kept in memory only.
+paid in USDC from that key's balance. The plugin installs and starts no program and downloads no code. Hermes asks for
+SHINJUKU_API_KEY at install and keeps it; in a terminal `hermes model` a pasted key and the chosen model are saved by
+Hermes's own functions (save_env_value, persist_model_selection). The model list is read from {BASE_URL}/models (with
+the key in `hermes model`, without it for the side-task model), the prices from Shinjuku's public price list; the plugin
+keeps both in memory only.
 
 A key of a Shinjuku wallet on this computer (version 1.x of this plugin used one) keeps working as before: version 1.x
 saved the wallet's private AI address on this computer (WALLET_URL) as Hermes's model.base_url, Hermes keeps sending
@@ -63,26 +65,16 @@ def _account_key(key: Any) -> bool:
 
 
 def _configured_key() -> str | None:
-    """SHINJUKU_API_KEY of the active profile, read the way Hermes reads it (None when there is none)."""
-    # Catalog rule 11: credentials through Hermes. get_secret honours the active agent; when several agents share one
-    # process and no agent's scope is active, it raises rather than read another agent's key, and so do we (no key).
-    value = None
+    """SHINJUKU_API_KEY of the active profile, read only through Hermes's secret scope (catalog rule 11), as the
+    catalog's Venice entry reads its key. A key saved by Hermes's save_env_value is in the scope at once."""
     try:
-        from agent.secret_scope import get_secret, is_multiplex_active
-    except ImportError:  # a Hermes without secret scopes: its .env, as its own key pool reads it
-        get_secret = is_multiplex_active = None
-    if get_secret is not None:
-        try:
-            value = get_secret(KEY_NAME)
-        except Exception:  # noqa: BLE001 - no agent scope while multiplexing: no key
-            return None
-    if not value and (is_multiplex_active is None or not is_multiplex_active()):
-        try:
-            from hermes_cli.config import get_env_value_prefer_dotenv
-
-            value = get_env_value_prefer_dotenv(KEY_NAME)
-        except Exception:  # noqa: BLE001
-            value = None
+        from agent.secret_scope import UnscopedSecretError, get_secret
+    except ImportError:  # requires_hermes >=1.0.8 has the secret scope
+        return None
+    try:
+        value = get_secret(KEY_NAME)
+    except UnscopedSecretError:  # several agents share the process and none is active: no key
+        return None
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
@@ -231,12 +223,14 @@ class ShinjukuProfile(ProviderProfile):
         lines = []
         for key, label in (("balance_usdc", "Balance"), ("available_usdc", "Available"), ("held_usdc", "Held for answers in progress")):
             amount = _usd(data.get(key))
-            if amount:
+            # The held line only while an answer holds money (as the key page shows it).
+            if amount and not (key == "held_usdc" and float(str(data.get(key)).strip()) == 0):
                 lines.append(f"{label}: {amount}")
         if not lines:
             return None
         lines.append(f"Add USDC: {KEY_PAGE}")
-        return AccountUsageSnapshot(provider="Shinjuku private AI", source="shinjuku-balance",
+        # provider: the slug, which Hermes uses to find this profile's account_usage_policy when it shows the block.
+        return AccountUsageSnapshot(provider=self.name, source="shinjuku-balance",
                                     fetched_at=datetime.now(timezone.utc), title="Your Shinjuku balance",
                                     details=tuple(lines))
 
@@ -320,8 +314,13 @@ def _key_step() -> str | None:
             return None
         if _account_key(pasted):
             save_env_value(KEY_NAME, pasted)
+            # Rule 11: the key goes on from Hermes's secret scope, not from the paste; Hermes can refuse the save.
+            saved = _configured_key()
+            if saved != pasted:
+                print(f"  Hermes did not save the key, so nothing was changed. Add it as {KEY_NAME} in Hermes's settings.")
+                return None
             print("  Key saved.")
-            return pasted
+            return saved
         print("  That is not a Shinjuku key: it starts with sk-shinjuku-. Copy it again from the key page, or press Enter to stop.")
 
 
@@ -330,6 +329,14 @@ def _model_setup_flow(config: Any, current_model: str, args: Any) -> None:
     name and price, saved with Shinjuku's address. No Base URL question: the address is fixed. Only names of Hermes's
     published plugin API (hermes_cli/data/plugin_api.json) are used: the model picker, the .env save, the model save."""
     del config, args
+    import sys
+
+    # Catalog rule 12: with no person at a terminal (no TTY) the step asks nothing, changes nothing and says so. Hermes
+    # runs this step only inside `hermes model` (hermes_cli/main.py), never in a chat, a cron job or the gateway.
+    if not (sys.stdin and sys.stdin.isatty()):
+        print(f"  Shinjuku's step needs a terminal for your key. Nothing was changed. Add the key as {KEY_NAME} in Hermes's"
+              f" settings (Settings > Providers & Keys in the Hermes app), then choose a Shinjuku model. Help: {KEY_PAGE}")
+        return None
     try:
         from hermes_cli.auth_model_picker import prompt_model_selection
         from hermes_cli.model_setup import note_setup_failure, persist_model_selection
