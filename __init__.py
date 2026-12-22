@@ -109,12 +109,25 @@ def _usd(value: Any) -> str | None:
     return f"{text} USDC"
 
 
+def _headers(**extra: str) -> dict[str, str]:
+    """Hermes's own User-Agent (its documented plugin helper, read when the request is built) plus *extra*."""
+    headers = dict(extra)
+    try:
+        from hermes_cli.version_info import hermes_user_agent
+
+        headers["User-Agent"] = hermes_user_agent("Hermes-Agent")
+    except Exception:  # noqa: BLE001 - an older Hermes: httpx's own
+        pass
+    return headers
+
+
 # Hermes's side tasks (titles, summaries) need a model of this provider; the list changes, so it is read live and kept
 # in memory for AUX_KEEP_S (no file). A model whose id names "flash" is the cheap tier; else the first one listed.
 AUX_KEEP_S = 600.0
 AUX_TIMEOUT_S = 5.0
+AUX_RETRY_S = 60.0  # after a failed read: no new read for this long (the hook is called often and must stay cheap)
 _aux_lock = threading.Lock()
-_aux_cache: dict[str, Any] = {"model": "", "at": 0.0}
+_aux_cache: dict[str, Any] = {"model": "", "at": 0.0, "failed_at": None}
 
 
 def _aux_model() -> str:
@@ -122,16 +135,20 @@ def _aux_model() -> str:
     with _aux_lock:
         if _aux_cache["model"] and now - _aux_cache["at"] < AUX_KEEP_S:
             return _aux_cache["model"]
+        if _aux_cache["failed_at"] is not None and now - _aux_cache["failed_at"] < AUX_RETRY_S:
+            return _aux_cache["model"]
     try:
         import httpx
 
-        response = httpx.get(f"{BASE_URL}/models", timeout=AUX_TIMEOUT_S, follow_redirects=False)
+        response = httpx.get(f"{BASE_URL}/models", headers=_headers(), timeout=AUX_TIMEOUT_S, follow_redirects=False)
         ids = [str(row.get("id")) for row in response.json().get("data", []) if isinstance(row, dict) and row.get("id")]
     except Exception:  # never raises (the hook's contract): Hermes falls back to its own default
-        return ""
+        with _aux_lock:
+            _aux_cache["failed_at"] = now
+        return _aux_cache["model"]
     choice = next((model for model in ids if "flash" in model), ids[0] if ids else "")
     with _aux_lock:
-        _aux_cache.update(model=choice, at=now)
+        _aux_cache.update(model=choice, at=now, failed_at=None)
     return choice
 
 
@@ -202,8 +219,8 @@ class ShinjukuProfile(ProviderProfile):
         from agent.account_usage import AccountUsageSnapshot
 
         try:
-            response = httpx.get(f"{BASE_URL}/balance", headers={"Authorization": f"Bearer {api_key}",
-                                 "Accept": "application/json"}, timeout=BALANCE_TIMEOUT_S, follow_redirects=False)
+            response = httpx.get(f"{BASE_URL}/balance", headers=_headers(Authorization=f"Bearer {api_key}", Accept="application/json"),
+                                 timeout=BALANCE_TIMEOUT_S, follow_redirects=False)
             response.raise_for_status()
             data = response.json()
         except Exception as exc:  # noqa: BLE001 - /usage then shows no block
@@ -258,7 +275,7 @@ def _model_notes(models: list[str]) -> dict[str, str]:
 
     rates: dict[str, tuple[int, int]] = {}
     try:
-        data = httpx.get(PRICES_URL, timeout=BALANCE_TIMEOUT_S, follow_redirects=False).json().get("data") or []
+        data = httpx.get(PRICES_URL, headers=_headers(), timeout=BALANCE_TIMEOUT_S, follow_redirects=False).json().get("data") or []
         for row in data:
             rates[str(row["id"])] = (int(row["input_micro_usdc_per_million_tokens"]), int(row["output_micro_usdc_per_million_tokens"]))
     except Exception:  # noqa: BLE001 - names only
@@ -268,7 +285,7 @@ def _model_notes(models: list[str]) -> dict[str, str]:
         note = _plain_name(str(model_id))
         if model_id in rates:
             micro = (PLAIN_QUESTION_IN_TOKENS * rates[model_id][0] + PLAIN_QUESTION_OUT_TOKENS * rates[model_id][1]) / 1_000_000
-            note += f" · about {micro / 1_000_000:.2g} USDC a plain question"
+            note += f" · about {micro / 1_000_000:.2g} USDC a plain question, fee extra"
         notes[model_id] = note
     return notes
 
@@ -333,11 +350,17 @@ def _model_setup_flow(config: Any, current_model: str, args: Any) -> None:
         note_setup_failure("no_models")
         return None
     notes = _model_notes([str(m) for m in models])
+    if any(" USDC " in note for note in notes.values()):
+        print(f"  Prices are estimates for a plain question in Hermes (about {PLAIN_QUESTION_IN_TOKENS:,} tokens sent, "
+              f"{PLAIN_QUESTION_OUT_TOKENS} in the answer), without Shinjuku's fee per answer; a question that uses tools costs more.")
+    else:
+        print("  Shinjuku's price list did not load, so the list shows names only. Prices: " + KEY_PAGE)
     selected = prompt_model_selection([str(m) for m in models], current_model=current_model, notes=notes)
     if not selected:
         print("No change.")
         return None
-    persist_model_selection(selected, NAMES[0], base_url=base_url)
+    # api_mode: a mode saved for the provider before (anthropic_messages, codex_responses) would stay otherwise.
+    persist_model_selection(selected, NAMES[0], base_url=base_url, api_mode="chat_completions")
     print(f"Default model set to: {notes.get(selected, selected).split(' · ')[0]} ({selected}), via Shinjuku private AI")
     return None
 
