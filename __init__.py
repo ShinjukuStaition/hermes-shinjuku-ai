@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -218,6 +219,108 @@ class ShinjukuProfile(ProviderProfile):
                                     details=tuple(lines))
 
 
+PRICES_URL = "https://pay.shinjukustaition.com/api/x402/ai/v1/models"
+# A plain question in Hermes sends about 12,000 tokens (its tool list) and gets a short answer: measured 0.002562 and
+# 0.0033 USDC with DeepSeek V4.1 Flash on Hermes 1.0.8 (2026-12-21). The note's price is that size at the model's own rates.
+PLAIN_QUESTION_IN_TOKENS = 12_000
+PLAIN_QUESTION_OUT_TOKENS = 300
+_FAMILIES = (("claude", "Claude"), ("kimi", "Kimi"), ("deepseek", "DeepSeek"), ("qwen", "Qwen"), ("gpt", "GPT"), ("gemini", "Gemini"),
+             ("gemma", "Gemma"), ("grok", "Grok"), ("llama", "Llama"), ("mistral", "Mistral"), ("glm", "GLM"), ("minimax", "MiniMax"))
+_FILLER = {"abliterated", "uncensored", "e2ee", "instruct", "chat"}
+
+
+def _plain_name(model_id: str) -> str:
+    """The model's plain name from its id, by the same rule as the Shinjuku wallet's list ("DeepSeek V4.1 Flash")."""
+    words = [w for w in re.split(r"[-_:/]+", model_id.lower().removeprefix("e2ee-")) if w]
+    if not words:
+        return model_id
+    first = words[0]
+    short = next((name for start, name in _FAMILIES if first.startswith(start)), None)
+    if short is None:
+        short = first.upper() if len(first) <= 5 and re.search(r"[0-9]", first) else first.capitalize()
+    rest = [w.capitalize() for w in words[1:] if w not in _FILLER and not re.fullmatch(r"[0-9]{4,}", w)]
+    detail = ([first.capitalize()] if first != short.lower() else []) + rest
+    return " ".join([short, *detail])
+
+
+def _model_notes(models: list[str]) -> dict[str, str]:
+    """{id: "DeepSeek V4.1 Flash · about 0.0032 USDC a plain question"}; the price part only when the price list loads."""
+    import httpx
+
+    rates: dict[str, tuple[int, int]] = {}
+    try:
+        data = httpx.get(PRICES_URL, timeout=BALANCE_TIMEOUT_S, follow_redirects=False).json().get("data") or []
+        for row in data:
+            rates[str(row["id"])] = (int(row["input_micro_usdc_per_million_tokens"]), int(row["output_micro_usdc_per_million_tokens"]))
+    except Exception:  # noqa: BLE001 - names only
+        rates = {}
+    notes = {}
+    for model_id in models:
+        note = _plain_name(str(model_id))
+        if model_id in rates:
+            micro = (PLAIN_QUESTION_IN_TOKENS * rates[model_id][0] + PLAIN_QUESTION_OUT_TOKENS * rates[model_id][1]) / 1_000_000
+            note += f" · about {micro / 1_000_000:.2g} USDC a plain question"
+        notes[model_id] = note
+    return notes
+
+
+def _generic_flow(config: Any, current_model: str) -> None:
+    """Hermes's own flow for a provider with a key (with its Base URL question): the fallback when Hermes changed."""
+    try:
+        from hermes_cli.model_setup_flows import _model_flow_api_key_provider
+
+        _model_flow_api_key_provider(config, NAMES[0], current_model)
+    except Exception:  # noqa: BLE001
+        print(f"  Shinjuku's setup step did not run in this Hermes version. Paste your key in {KEY_NAME} with hermes setup, "
+              f"then choose a model in hermes model. Help: {KEY_PAGE}")
+
+
+def _model_setup_flow(config: Any, current_model: str, args: Any) -> None:
+    """`hermes model` for Shinjuku in a terminal: the key step (Keep / Replace / Clear, Enter = keep), then the model list
+    with each model's plain name and price, saved with Shinjuku's address. No Base URL question: the address is fixed.
+    It uses three of Hermes 1.0.8's own functions (the key step, the picker, the provider entry); when one is missing or
+    changed, Hermes's own flow runs instead. A wallet key from version 1.x keeps Hermes's own flow too."""
+    del args
+    try:
+        from hermes_cli.auth import PROVIDER_REGISTRY
+        from hermes_cli.model_setup import note_setup_failure, persist_model_selection
+        from hermes_cli.model_setup_flows_common import _ensure_flow_api_key, _pick_model_or_prompt
+
+        pconfig = PROVIDER_REGISTRY[NAMES[0]]
+    except Exception:  # noqa: BLE001
+        return _generic_flow(config, current_model)
+    try:
+        existing, resolved, abort = _ensure_flow_api_key(NAMES[0], pconfig, missing_hint=(f"  No Shinjuku key yet: get one at {KEY_PAGE}.",))
+    except TypeError:
+        return _generic_flow(config, current_model)
+    if abort:
+        return None
+    key = resolved or existing
+    if not key:
+        print(f"  No key, so no model was set. Get a key at {KEY_PAGE}, then type hermes model again.")
+        note_setup_failure("auth")
+        return None
+    if not _account_key(key):
+        return _generic_flow(config, current_model)
+    models = shinjuku.fetch_models(api_key=key) or []
+    if not models:
+        print("  Shinjuku's model list did not load. Nothing was changed. Type hermes model again in a minute.")
+        note_setup_failure("no_models")
+        return None
+    notes = _model_notes([str(m) for m in models])
+    try:
+        selected = _pick_model_or_prompt(models, "Model name: ", current_model=current_model, confirm_provider=NAMES[0],
+                                         confirm_base_url=BASE_URL, confirm_api_key=key, notes=notes)
+    except TypeError:
+        return _generic_flow(config, current_model)
+    if not selected:
+        print("No change.")
+        return None
+    persist_model_selection(selected, NAMES[0], base_url=BASE_URL)
+    print(f"Default model set to: {notes.get(selected, selected).split(' · ')[0]} ({selected}), via Shinjuku private AI")
+    return None
+
+
 shinjuku = ShinjukuProfile(
     name=NAMES[0],
     aliases=NAMES[1:],
@@ -228,6 +331,7 @@ shinjuku = ShinjukuProfile(
     base_url=BASE_URL,
     auth_type="api_key",
     classify_api_error=_classify,
+    model_setup_flow=_model_setup_flow,
 )
 
 register_provider(shinjuku)
