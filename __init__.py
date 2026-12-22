@@ -2,8 +2,9 @@
 
 Registers the provider ``shinjuku``. Hermes sends each chat request, with your key as ``Authorization: Bearer <key>``,
 to Shinjuku's server (BASE_URL). You get the key and add USDC at https://shinjukustaition.com/ai-key; each answer is
-paid in USDC from that key's balance. The plugin installs, downloads and starts nothing, and reads or writes no file:
-Hermes asks for SHINJUKU_API_KEY and keeps it. The model list is read from {BASE_URL}/models and kept in memory only.
+paid in USDC from that key's balance. The plugin installs, downloads and starts nothing. Hermes asks for SHINJUKU_API_KEY
+at install and keeps it; in a terminal `hermes model` a pasted key is saved the same way (Hermes's save_env_value). The
+model list is read from {BASE_URL}/models, the prices from Shinjuku's public price list; both are kept in memory only.
 
 A key of a Shinjuku wallet on this computer (version 1.x of this plugin used one) keeps working as before: version 1.x
 saved the wallet's private AI address on this computer (WALLET_URL) as Hermes's model.base_url, Hermes keeps sending
@@ -268,59 +269,72 @@ def _model_notes(models: list[str]) -> dict[str, str]:
     return notes
 
 
-def _generic_flow(config: Any, current_model: str) -> None:
-    """Hermes's own flow for a provider with a key (with its Base URL question): the fallback when Hermes changed."""
-    try:
-        from hermes_cli.model_setup_flows import _model_flow_api_key_provider
+def _ask(prompt: str, *, secret: bool = False) -> str | None:
+    """One stripped answer (secret: no echo); None on Ctrl-C or end of input."""
+    import getpass
 
-        _model_flow_api_key_provider(config, NAMES[0], current_model)
-    except Exception:  # noqa: BLE001
-        print(f"  Shinjuku's setup step did not run in this Hermes version. Paste your key in {KEY_NAME} with hermes setup, "
-              f"then choose a model in hermes model. Help: {KEY_PAGE}")
+    try:
+        return (getpass.getpass(prompt) if secret else input(prompt)).strip()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return None
+
+
+def _key_step() -> str | None:
+    """The key for this step: the saved one (Enter keeps it, R replaces it) or a pasted one, saved in the profile's .env."""
+    from hermes_cli.config import save_env_value
+
+    saved = _configured_key()
+    if saved:
+        answer = _ask(f"  Your Shinjuku key is saved (ends {saved.strip()[-4:]}). Enter keeps it; R pastes a new one: ")
+        if answer is None:
+            return None
+        if answer.lower() not in ("r", "replace"):
+            return saved.strip()
+    else:
+        print(f"  No Shinjuku key yet: get one at {KEY_PAGE}.")
+    while True:
+        pasted = _ask("  Paste your Shinjuku key (it starts with sk-shinjuku-; the text stays hidden): ", secret=True)
+        if not pasted:
+            return None
+        if _account_key(pasted):
+            save_env_value(KEY_NAME, pasted)
+            os.environ[KEY_NAME] = pasted
+            print("  Key saved.")
+            return pasted
+        print("  That is not a Shinjuku key: it starts with sk-shinjuku-. Copy it again from the key page, or press Enter to stop.")
 
 
 def _model_setup_flow(config: Any, current_model: str, args: Any) -> None:
-    """`hermes model` for Shinjuku in a terminal: the key step (Keep / Replace / Clear, Enter = keep), then the model list
-    with each model's plain name and price, saved with Shinjuku's address. No Base URL question: the address is fixed.
-    It uses three of Hermes 1.0.8's own functions (the key step, the picker, the provider entry); when one is missing or
-    changed, Hermes's own flow runs instead. A wallet key from version 1.x keeps Hermes's own flow too."""
-    del args
+    """`hermes model` for Shinjuku in a terminal: the key (Enter keeps it), then the model list with each model's plain
+    name and price, saved with Shinjuku's address. No Base URL question: the address is fixed. Only names of Hermes's
+    published plugin API (hermes_cli/data/plugin_api.json) are used: the model picker, the .env save, the model save."""
+    del config, args
     try:
-        from hermes_cli.auth import PROVIDER_REGISTRY
+        from hermes_cli.auth_model_picker import prompt_model_selection
         from hermes_cli.model_setup import note_setup_failure, persist_model_selection
-        from hermes_cli.model_setup_flows_common import _ensure_flow_api_key, _pick_model_or_prompt
-
-        pconfig = PROVIDER_REGISTRY[NAMES[0]]
-    except Exception:  # noqa: BLE001
-        return _generic_flow(config, current_model)
-    try:
-        existing, resolved, abort = _ensure_flow_api_key(NAMES[0], pconfig, missing_hint=(f"  No Shinjuku key yet: get one at {KEY_PAGE}.",))
-    except TypeError:
-        return _generic_flow(config, current_model)
-    if abort:
+    except ImportError:
+        print(f"  This Hermes version has no model list for plugins. Put your key in {KEY_NAME} with hermes setup; help: {KEY_PAGE}")
         return None
-    key = resolved or existing
+    key = _key_step()
     if not key:
         print(f"  No key, so no model was set. Get a key at {KEY_PAGE}, then type hermes model again.")
         note_setup_failure("auth")
         return None
-    if not _account_key(key):
-        return _generic_flow(config, current_model)
-    models = shinjuku.fetch_models(api_key=key) or []
+    # A wallet key (version 1.x of this plugin) belongs to the wallet on this computer: its list and its address.
+    base_url = BASE_URL if _account_key(key) else WALLET_URL
+    models = shinjuku.fetch_models(api_key=key, base_url=base_url) or []
     if not models:
-        print("  Shinjuku's model list did not load. Nothing was changed. Type hermes model again in a minute.")
+        print("  Shinjuku's model list did not load. Nothing else was changed. Type hermes model again in a minute."
+              if base_url == BASE_URL else "  The Shinjuku wallet on this computer did not answer. Start it, then type hermes model again.")
         note_setup_failure("no_models")
         return None
     notes = _model_notes([str(m) for m in models])
-    try:
-        selected = _pick_model_or_prompt(models, "Model name: ", current_model=current_model, confirm_provider=NAMES[0],
-                                         confirm_base_url=BASE_URL, confirm_api_key=key, notes=notes)
-    except TypeError:
-        return _generic_flow(config, current_model)
+    selected = prompt_model_selection([str(m) for m in models], current_model=current_model, notes=notes)
     if not selected:
         print("No change.")
         return None
-    persist_model_selection(selected, NAMES[0], base_url=BASE_URL)
+    persist_model_selection(selected, NAMES[0], base_url=base_url)
     print(f"Default model set to: {notes.get(selected, selected).split(' · ')[0]} ({selected}), via Shinjuku private AI")
     return None
 
