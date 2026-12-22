@@ -170,12 +170,24 @@ class ShinjukuProfile(ProviderProfile):
             _hint_shown[lines] = now
         return lines
 
+    def fetch_models(self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0) -> list[str] | None:
+        # The server lists its model ids in alphabetical order (cyberseek-... first); DeepSeek goes first, the model the price
+        # examples name (the README says which id is which model).
+        models = super().fetch_models(api_key=api_key, base_url=base_url, timeout=timeout)
+        if not models:
+            return models
+        return sorted(models, key=lambda model_id: 0 if str(model_id).lower().startswith("deepseek") else 1)
+
     def account_usage_policy(self) -> dict | None:
         return {"fetch_mode": "on_demand"}
 
     def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | None = None) -> Any | None:
         """The /usage block: the key's balance from GET {BASE_URL}/balance. Only on an explicit /usage read; none for a
         wallet key (the wallet shows its own balance: type shinjuku in a terminal)."""
+        # Between turns Hermes 1.0.8 passes no key: the gateway reads provider and base_url from the session record
+        # (gateway/slash_commands_status.py), and `hermes usage` passes none (hermes_cli/subcommands/usage.py). Then the
+        # key is this profile's own SHINJUKU_API_KEY (Hermes reads this hook inside the profile's scope).
+        api_key = api_key or _configured_key()
         if not _account_key(api_key):
             return None
         from datetime import datetime, timezone
