@@ -349,12 +349,17 @@ def _model_setup_flow(config: Any, current_model: str, args: Any) -> None:
               if base_url == BASE_URL else "  The Shinjuku wallet on this computer did not answer. Start it, then type hermes model again.")
         note_setup_failure("no_models")
         return None
-    notes = _model_notes([str(m) for m in models])
-    if any(" USDC " in note for note in notes.values()):
-        print(f"  Prices are estimates for a plain question in Hermes (about {PLAIN_QUESTION_IN_TOKENS:,} tokens sent, "
-              f"{PLAIN_QUESTION_OUT_TOKENS} in the answer), without Shinjuku's fee per answer; a question that uses tools costs more.")
+    if base_url == BASE_URL:
+        notes = _model_notes([str(m) for m in models])
+        if any(" USDC " in note for note in notes.values()):
+            print(f"  Prices are estimates for a plain question in Hermes (about {PLAIN_QUESTION_IN_TOKENS:,} tokens sent, "
+                  f"{PLAIN_QUESTION_OUT_TOKENS} in the answer), without Shinjuku's fee per answer; a question that uses tools costs more.")
+        else:
+            print("  Shinjuku's price list did not load, so the list shows names only. Prices: " + KEY_PAGE)
     else:
-        print("  Shinjuku's price list did not load, so the list shows names only. Prices: " + KEY_PAGE)
+        # The wallet on this computer lists its own model ids and pays from the wallet: Shinjuku's price list names other
+        # ids, so the list shows plain names and no price line.
+        notes = {str(m): _plain_name(str(m)) for m in models}
     selected = prompt_model_selection([str(m) for m in models], current_model=current_model, notes=notes)
     if not selected:
         print("No change.")
