@@ -238,9 +238,13 @@ def _plain_name(model_id: str) -> str:
     short = next((name for start, name in _FAMILIES if first.startswith(start)), None)
     if short is None:
         short = first.upper() if len(first) <= 5 and re.search(r"[0-9]", first) else first.capitalize()
-    rest = [w.capitalize() for w in words[1:] if w not in _FILLER and not re.fullmatch(r"[0-9]{4,}", w)]
-    detail = ([first.capitalize()] if first != short.lower() else []) + rest
-    return " ".join([short, *detail])
+    rest = [w.upper() if re.fullmatch(r"a?[0-9]+(?:\.[0-9]+)?b", w) else w.capitalize()
+            for w in words[1:] if w not in _FILLER and not re.fullmatch(r"[0-9]{4,}", w)]
+    detail = " ".join(([first.capitalize()] if first != short.lower() else []) + rest)
+    # The maker said once: "Qwen4 35B A3B", not "Qwen Qwen4 35B A3B".
+    if detail.lower().startswith(short.lower()):
+        return detail
+    return f"{short} {detail}".strip()
 
 
 def _model_notes(models: list[str]) -> dict[str, str]:
