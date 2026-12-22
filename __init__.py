@@ -13,7 +13,6 @@ there, and the wallet pays. Hermes sends to 127.0.0.1 without a proxy.
 from __future__ import annotations
 
 import logging
-import os
 import re
 import threading
 import time
@@ -65,20 +64,25 @@ def _account_key(key: Any) -> bool:
 
 def _configured_key() -> str | None:
     """SHINJUKU_API_KEY of the active profile, read the way Hermes reads it (None when there is none)."""
+    # Catalog rule 11: credentials through Hermes. get_secret honours the active agent; when several agents share one
+    # process and no agent's scope is active, it raises rather than read another agent's key, and so do we (no key).
     value = None
     try:
-        from agent.secret_scope import get_secret
-
-        value = get_secret(KEY_NAME)
-    except Exception:  # noqa: BLE001 - then the profile's .env, as Hermes's own key pool reads it
-        pass
-    if not value:
+        from agent.secret_scope import get_secret, is_multiplex_active
+    except ImportError:  # a Hermes without secret scopes: its .env, as its own key pool reads it
+        get_secret = is_multiplex_active = None
+    if get_secret is not None:
+        try:
+            value = get_secret(KEY_NAME)
+        except Exception:  # noqa: BLE001 - no agent scope while multiplexing: no key
+            return None
+    if not value and (is_multiplex_active is None or not is_multiplex_active()):
         try:
             from hermes_cli.config import get_env_value_prefer_dotenv
 
             value = get_env_value_prefer_dotenv(KEY_NAME)
-        except Exception:  # noqa: BLE001 - then the process environment
-            value = os.environ.get(KEY_NAME)
+        except Exception:  # noqa: BLE001
+            value = None
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
@@ -299,7 +303,6 @@ def _key_step() -> str | None:
             return None
         if _account_key(pasted):
             save_env_value(KEY_NAME, pasted)
-            os.environ[KEY_NAME] = pasted
             print("  Key saved.")
             return pasted
         print("  That is not a Shinjuku key: it starts with sk-shinjuku-. Copy it again from the key page, or press Enter to stop.")

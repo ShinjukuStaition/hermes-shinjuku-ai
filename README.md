@@ -41,7 +41,8 @@ Each answer costs what the AI service Lyber charges for it, less 20%. Shinjuku a
 - **Your IP address.** Shinjuku's server sees the IP address of your computer. It keeps no log of it. A way to use this provider over Tor is not offered yet.
 - **Your top-up.** A top-up from a normal wallet shows on the Solana network as a payment to a Shinjuku address. Shinjuku's server deletes the link between that address and your key about an hour after the address can no longer receive a deposit; an address that still waits for a payment keeps the link until it closes.
 - **Your balance.** Shinjuku holds your prepaid balance. It is not in a wallet of your own. An unused balance is not paid back yet: add only what you plan to use.
-- **The model list.** Hermes reads the model list from Shinjuku's server with your key. The plugin reads it too, without your key, to pick a model for Hermes's side tasks (chat titles), and keeps it in memory only.
+- **The model list.** Hermes reads the model list from Shinjuku's server with your key. The plugin reads it too, without your key, to pick a model for Hermes's side tasks (chat titles), and keeps it in memory only. In a terminal, `hermes model` also reads Shinjuku's public price list (`https://pay.shinjukustaition.com/api/x402/ai/v1/models`, without your key) to show each model's price.
+- **Your key on this computer.** Hermes keeps `SHINJUKU_API_KEY` in its own settings file (`.env` of your Hermes profile). A key you paste in `hermes model` is saved there by Hermes's own save; the plugin keeps no other copy.
 - **Other Hermes features** do not go through this provider: web search, page reads, browser tools and terminal commands go to their own services, which see your words or links and your IP address.
 - **No telemetry.** The plugin sends nothing else and reports no usage.
 
