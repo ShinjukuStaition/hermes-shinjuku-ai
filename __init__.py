@@ -40,8 +40,9 @@ ACCOUNT_KEY_PREFIX = "sk-shinjuku-"
 CODE_FORM = re.compile(r"^CODE[0-9][A-Z0-9]{20,}$")
 CODE_WORDS = ("Your Shinjuku key setting holds your recovery code, not your key, so Shinjuku private AI stopped this question."
               " Hermes's model-list read sent the code to Shinjuku's server, which refuses it and keeps no copy.",
-              f"Open {KEY_PAGE}, tap \"I have a code\", open your code there and copy the key (it starts with sk-shinjuku-).",
-              "Then type hermes model, choose Shinjuku private AI, press R and paste the key.")
+              f"Make a new code: this one was sent out. Open {KEY_PAGE}, tap \"I have a code\", open this code and tap"
+              " \"Move to a new key\": the page makes a new code, and your balance moves to its key.",
+              "Then type hermes model, choose Shinjuku private AI, press R and paste the new key (it starts with sk-shinjuku-).")
 # A closed local port: where Hermes would look up a request address for a key in code form, nothing listens.
 NOWHERE_URL = "http://127.0.0.1:9/shinjuku-code-is-not-a-key"
 # The wallet's private AI address on this computer, as version 1.0.2 of this plugin used it.
