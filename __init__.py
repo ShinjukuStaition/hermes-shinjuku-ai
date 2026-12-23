@@ -32,6 +32,18 @@ NAMES = ("shinjuku", "shinjuku-ai")
 BALANCE_TIMEOUT_S = 8.0
 # A key from the key page; any other key is a key of a Shinjuku wallet on this computer (48 hex, the wallet's own form).
 ACCOUNT_KEY_PREFIX = "sk-shinjuku-"
+# The key page's recovery code (CODE1-, then 5 groups of 6 and a check group). It makes the key and the top-up notes, so
+# it belongs on no server. In SHINJUKU_API_KEY this plugin stops each chat request and its own reads (case, spaces and
+# hyphens do not count, as on the key page). Hermes 1.0.8's own model-metadata reads ({base_url}/models with the key,
+# python-httpx: agent/model_metadata.py, usage_pricing.py, prompt_caching.py) have no provider hook and still go to the
+# saved address, Shinjuku's server; a test of 2026-12-23 counted 3 of them per chat start. The words say only what is true.
+CODE_FORM = re.compile(r"^CODE[0-9][A-Z0-9]{20,}$")
+CODE_WORDS = ("Your Shinjuku key setting holds your recovery code, not your key, so Shinjuku private AI stopped this question."
+              " Hermes's model-list read sent the code to Shinjuku's server, which refuses it and keeps no copy.",
+              f"Open {KEY_PAGE}, tap \"I have a code\", open your code there and copy the key (it starts with sk-shinjuku-).",
+              "Then type hermes model, choose Shinjuku private AI, press R and paste the key.")
+# A closed local port: where Hermes would look up a request address for a key in code form, nothing listens.
+NOWHERE_URL = "http://127.0.0.1:9/shinjuku-code-is-not-a-key"
 # The wallet's private AI address on this computer, as version 1.0.2 of this plugin used it.
 WALLET_URL = "http://127.0.0.1:11402/chat/v1"
 WALLET_DOWN = ("Your Shinjuku wallet is not answering.",
@@ -62,6 +74,14 @@ def _wallet(base_url: Any) -> bool:
 
 def _account_key(key: Any) -> bool:
     return isinstance(key, str) and key.strip().startswith(ACCOUNT_KEY_PREFIX)
+
+
+def _code_form(key: Any) -> bool:
+    return isinstance(key, str) and bool(CODE_FORM.match(re.sub(r"[\s\-_.]", "", key).upper()))
+
+
+class ShinjukuCodeNotKey(RuntimeError):
+    """SHINJUKU_API_KEY holds the recovery code: the chat request stops before it is sent."""
 
 
 def _configured_key() -> str | None:
@@ -154,7 +174,16 @@ class ShinjukuProfile(ProviderProfile):
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
         # Hermes asks this where it resolves the key's address itself (hermes_cli/auth.py, Hermes 1.0.8): a wallet key
         # belongs to the wallet on this computer. The chat follows Hermes's saved model.base_url (see the module text).
+        if _code_form(api_key):
+            return NOWHERE_URL
         return None if _account_key(api_key) else WALLET_URL
+
+    def prepare_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Hermes calls this before every chat request of this provider (agent/transports/chat_completions.py, 1.0.8):
+        # a recovery code in SHINJUKU_API_KEY stops the chat request here, before it is sent.
+        if _code_form(_configured_key()):
+            raise ShinjukuCodeNotKey(" ".join(CODE_WORDS))
+        return messages
 
     def missing_credentials_hint(self) -> str | None:
         return NO_KEY
@@ -188,6 +217,8 @@ class ShinjukuProfile(ProviderProfile):
     def fetch_models(self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0) -> list[str] | None:
         # The server lists its model ids in alphabetical order (cyberseek-... first); DeepSeek goes first, the model the price
         # examples name (the README says which id is which model).
+        if _code_form(api_key) or (api_key is None and _code_form(_configured_key())):
+            return None
         models = super().fetch_models(api_key=api_key, base_url=base_url, timeout=timeout)
         if not models:
             return models
@@ -203,6 +234,12 @@ class ShinjukuProfile(ProviderProfile):
         # (gateway/slash_commands_status.py), and `hermes usage` passes none (hermes_cli/subcommands/usage.py). Then the
         # key is this profile's own SHINJUKU_API_KEY (Hermes reads this hook inside the profile's scope).
         api_key = api_key or _configured_key()
+        if _code_form(api_key):
+            from datetime import datetime, timezone
+
+            from agent.account_usage import AccountUsageSnapshot
+            return AccountUsageSnapshot(provider=self.name, source="shinjuku-balance", fetched_at=datetime.now(timezone.utc),
+                                        title="Your Shinjuku balance", details=CODE_WORDS)
         if not _account_key(api_key):
             return None
         from datetime import datetime, timezone
@@ -264,22 +301,29 @@ def _plain_name(model_id: str) -> str:
 
 
 def _model_notes(models: list[str]) -> dict[str, str]:
-    """{id: "DeepSeek V4.1 Flash · about 0.0032 USDC a plain question"}; the price part only when the price list loads."""
+    """{id: "DeepSeek V4.1 Flash · about 0.0032 USDC a plain question"}; the price part only when the price list loads.
+    The price is the model's rates for a plain question plus Shinjuku's fee per answer (fee_atomic of the same list, 0 today),
+    as one number: no fee words."""
     import httpx
 
     rates: dict[str, tuple[int, int]] = {}
+    fee_micro = None
     try:
-        data = httpx.get(PRICES_URL, headers=_headers(), timeout=BALANCE_TIMEOUT_S, follow_redirects=False).json().get("data") or []
-        for row in data:
+        listing = httpx.get(PRICES_URL, headers=_headers(), timeout=BALANCE_TIMEOUT_S, follow_redirects=False).json()
+        fee_micro = int(str(listing.get("fee_atomic")))  # atomic USDC = millionths of a USDC
+        if fee_micro < 0:
+            raise ValueError("fee_atomic below 0")
+        for row in listing.get("data") or []:
             rates[str(row["id"])] = (int(row["input_micro_usdc_per_million_tokens"]), int(row["output_micro_usdc_per_million_tokens"]))
-    except Exception:  # noqa: BLE001 - names only
+    except Exception:  # noqa: BLE001 - names only: no price without its fee
         rates = {}
     notes = {}
     for model_id in models:
         note = _plain_name(str(model_id))
         if model_id in rates:
             micro = (PLAIN_QUESTION_IN_TOKENS * rates[model_id][0] + PLAIN_QUESTION_OUT_TOKENS * rates[model_id][1]) / 1_000_000
-            note += f" · about {micro / 1_000_000:.2g} USDC a plain question, fee extra"
+            micro += fee_micro or 0
+            note += f" · about {micro / 1_000_000:.2g} USDC a plain question"
         notes[model_id] = note
     return notes
 
@@ -300,18 +344,27 @@ def _key_step() -> str | None:
     from hermes_cli.config import save_env_value
 
     saved = _configured_key()
+    code_saved = bool(saved) and _code_form(saved)
+    if code_saved:
+        print("  Your saved Shinjuku key is your recovery code, not your key. On the key page, tap \"I have a code\", open your"
+              " code and copy the key (it starts with sk-shinjuku-); paste it below.")
+        saved = None
     if saved:
         answer = _ask(f"  Your Shinjuku key is saved (ends {saved.strip()[-4:]}). Enter keeps it; R pastes a new one: ")
         if answer is None:
             return None
         if answer.lower() not in ("r", "replace"):
             return saved.strip()
-    else:
+    elif not code_saved:
         print(f"  No Shinjuku key yet: get one at {KEY_PAGE}.")
     while True:
         pasted = _ask("  Paste your Shinjuku key (it starts with sk-shinjuku-; the text stays hidden): ", secret=True)
         if not pasted:
             return None
+        if _code_form(pasted):
+            print("  That is your recovery code, not your key: it was not saved. On the key page, tap \"I have a code\","
+                  " open your code and copy the key (it starts with sk-shinjuku-), then paste it here.")
+            continue
         if _account_key(pasted):
             save_env_value(KEY_NAME, pasted)
             # Rule 11: the key goes on from Hermes's secret scope, not from the paste; Hermes can refuse the save.
@@ -360,7 +413,7 @@ def _model_setup_flow(config: Any, current_model: str, args: Any) -> None:
         notes = _model_notes([str(m) for m in models])
         if any(" USDC " in note for note in notes.values()):
             print(f"  Prices are estimates for a plain question in Hermes (about {PLAIN_QUESTION_IN_TOKENS:,} tokens sent, "
-                  f"{PLAIN_QUESTION_OUT_TOKENS} in the answer), without Shinjuku's fee per answer; a question that uses tools costs more.")
+                  f"{PLAIN_QUESTION_OUT_TOKENS} in the answer); a question that uses tools costs more.")
         else:
             print("  Shinjuku's price list did not load, so the list shows names only. Prices: " + KEY_PAGE)
     else:
