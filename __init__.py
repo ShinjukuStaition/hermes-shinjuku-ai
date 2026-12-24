@@ -39,7 +39,7 @@ ACCOUNT_KEY_PREFIX = "sk-shinjuku-"
 # saved address, Shinjuku's server; a test of 2026-12-23 counted 3 of them per chat start. The words say only what is true.
 CODE_FORM = re.compile(r"^CODE[0-9][A-Z0-9]{20,}$")
 # Hermes 1.1.0 shows at most 500 characters of a provider's words (agent/error_classifier.py), so these stay under it.
-CODE_WORDS = ("Your Shinjuku key setting holds your recovery code, not your key, so this question was stopped."
+CODE_WORDS = ("Your Shinjuku key setting holds your recovery code, not your key, so no question is sent."
               " Hermes's model-list read sent the code to Shinjuku's server, which refuses it and keeps no copy.",
               f"Make a new code: this one was sent out. At {KEY_PAGE}, tap \"I have a code\", open this code and tap"
               " \"Move to a new key\": your balance moves to the new code's key.",
