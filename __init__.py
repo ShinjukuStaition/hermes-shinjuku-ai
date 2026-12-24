@@ -42,7 +42,7 @@ CODE_WORDS = ("Your Shinjuku key setting holds your recovery code, not your key,
               " Hermes's model-list read sent the code to Shinjuku's server, which refuses it and keeps no copy.",
               f"Make a new code: this one was sent out. Open {KEY_PAGE}, tap \"I have a code\", open this code and tap"
               " \"Move to a new key\": the page makes a new code, and your balance moves to its key.",
-              "Then type hermes model, choose Shinjuku private AI, press R and paste the new key (it starts with sk-shinjuku-).")
+              "Then type hermes model, choose Shinjuku private AI and paste the new key (it starts with sk-shinjuku-).")
 # A closed local port: where Hermes would look up a request address for a key in code form, nothing listens.
 NOWHERE_URL = "http://127.0.0.1:9/shinjuku-code-is-not-a-key"
 # The wallet's private AI address on this computer, as version 1.0.2 of this plugin used it.
@@ -348,7 +348,7 @@ def _key_step() -> str | None:
     code_saved = bool(saved) and _code_form(saved)
     if code_saved:
         print("  Your saved Shinjuku key is your recovery code, not your key. On the key page, tap \"I have a code\", open your"
-              " code and copy the key (it starts with sk-shinjuku-); paste it below.")
+              " code, tap \"Connect Hermes\", then \"Copy the key\" (it starts with sk-shinjuku-); paste it below.")
         saved = None
     if saved:
         answer = _ask(f"  Your Shinjuku key is saved (ends {saved.strip()[-4:]}). Enter keeps it; R pastes a new one: ")
@@ -364,7 +364,7 @@ def _key_step() -> str | None:
             return None
         if _code_form(pasted):
             print("  That is your recovery code, not your key: it was not saved. On the key page, tap \"I have a code\","
-                  " open your code and copy the key (it starts with sk-shinjuku-), then paste it here.")
+                  " open your code, tap \"Connect Hermes\", then \"Copy the key\" (it starts with sk-shinjuku-), and paste it here.")
             continue
         if _account_key(pasted):
             save_env_value(KEY_NAME, pasted)
