@@ -38,11 +38,12 @@ ACCOUNT_KEY_PREFIX = "sk-shinjuku-"
 # python-httpx: agent/model_metadata.py, usage_pricing.py, prompt_caching.py) have no provider hook and still go to the
 # saved address, Shinjuku's server; a test of 2026-12-23 counted 3 of them per chat start. The words say only what is true.
 CODE_FORM = re.compile(r"^CODE[0-9][A-Z0-9]{20,}$")
-CODE_WORDS = ("Your Shinjuku key setting holds your recovery code, not your key, so Shinjuku private AI stopped this question."
+# Hermes 1.1.0 shows at most 500 characters of a provider's words (agent/error_classifier.py), so these stay under it.
+CODE_WORDS = ("Your Shinjuku key setting holds your recovery code, not your key, so this question was stopped."
               " Hermes's model-list read sent the code to Shinjuku's server, which refuses it and keeps no copy.",
-              f"Make a new code: this one was sent out. Open {KEY_PAGE}, tap \"I have a code\", open this code and tap"
-              " \"Move to a new key\": the page makes a new code, and your balance moves to its key.",
-              "Then type hermes model, choose Shinjuku private AI and paste the new key (it starts with sk-shinjuku-).")
+              f"Make a new code: this one was sent out. At {KEY_PAGE}, tap \"I have a code\", open this code and tap"
+              " \"Move to a new key\": your balance moves to the new code's key.",
+              "Then type hermes model, choose Shinjuku private AI and paste that key (it starts with sk-shinjuku-).")
 # A closed local port: where Hermes would look up a request address for a key in code form, nothing listens.
 NOWHERE_URL = "http://127.0.0.1:9/shinjuku-code-is-not-a-key"
 # The wallet's private AI address on this computer, as version 1.0.2 of this plugin used it.
@@ -102,7 +103,8 @@ def _configured_key() -> str | None:
 def _classify(error: Any, *, status_code: int | None = None, error_code: Any = None, message: Any = None,
               body: Any = None, model: Any = None) -> dict | None:
     """Hermes's error class for our server's refusals; None leaves the rest (5xx, timeouts) to Hermes's own rules."""
-    if status_code == 401:
+    # The plugin's own stop for a recovery code is a key refusal too: no retries (each one reads the model list again).
+    if status_code == 401 or isinstance(error, ShinjukuCodeNotKey):
         return {"reason": "auth_permanent", "retryable": False}
     if status_code == 402:
         return {"reason": "billing", "retryable": False}
