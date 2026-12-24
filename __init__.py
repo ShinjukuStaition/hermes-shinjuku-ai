@@ -401,7 +401,12 @@ def _model_setup_flow(config: Any, current_model: str, args: Any) -> None:
         return None
     key = _key_step()
     if not key:
-        print(f"  No key, so no model was set. Get a key at {KEY_PAGE}, then type hermes model again.")
+        # A cancel (Ctrl+C or an empty paste) while a key is saved: that key is still saved and nothing changed.
+        saved = _configured_key()
+        if saved and not _code_form(saved):
+            print("  Nothing was changed. Your key stays saved.")
+        else:
+            print(f"  No key, so no model was set. Get a key at {KEY_PAGE}, then type hermes model again.")
         note_setup_failure("auth")
         return None
     # A wallet key (version 1.x of this plugin) belongs to the wallet on this computer: its list and its address.
