@@ -32,7 +32,7 @@ If Shinjuku's server does not answer at all, Hermes shows no message and does no
 
 ## Price
 
-Each answer costs what the AI service Lyber charges for it, less 20%. Shinjuku adds a fee per answer, which is 0 USDC today. Before a question runs, its most possible cost (the whole answer length) is held from your balance; after the answer, only what it used is taken and the rest is free again. If the answer is lost on the way (a timeout), the hold stays until Shinjuku's server can read what the AI service did, then only that is taken. The price list, with each model's rates and the fee in force (`fee_atomic`), is at https://pay.shinjukustaition.com/api/x402/ai/v1/models.
+Each answer costs what the AI service Lyber charges for it, less 25%. Shinjuku adds a fee per answer, which is 0 USDC today. Before a question runs, its most possible cost (the whole answer length) is held from your balance; after the answer, only what it used is taken and the rest is free again. If the answer is lost on the way (a timeout), the hold stays until Shinjuku's server can read what the AI service did, then only that is taken. The price list, with each model's rates and the fee in force (`fee_atomic`), is at https://pay.shinjukustaition.com/api/x402/ai/v1/models.
 
 ## What is sent and who sees it
 
